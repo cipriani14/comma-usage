@@ -1,0 +1,27 @@
+services:
+  comma-usage:
+    build: .
+    container_name: comma-usage
+    ports:
+      - "8492:8000"
+    volumes:
+      - ./data:/data
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      - TZ=America/Denver # Replace with your timezone if different
+      - DATABASE_URL=sqlite:////data/comma_usage.db
+      - PUID=99           # Unraid default user (nobody)
+      - PGID=100          # Unraid default group (users)
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID

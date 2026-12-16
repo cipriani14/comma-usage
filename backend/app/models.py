@@ -1,0 +1,42 @@
+from sqlalchemy import Column, Integer, String, Float, DateTime
+from backend.app.database import Base
+from backend.app.timeutil import utcnow_naive
+
+
+class Route(Base):
+    __tablename__ = "routes"
+
+    id = Column(Integer, primary_key=True, index=True)
+    route_name = Column(String, unique=True, index=True, nullable=False)
+    dongle_id = Column(String, index=True, nullable=False)
+    start_time = Column(DateTime, index=True, nullable=False)  # naive UTC
+    end_time = Column(DateTime, nullable=False)                # naive UTC
+    distance = Column(Float, default=0.0)        # miles
+    duration = Column(Float, default=0.0)        # seconds
+
+    # Engagement metrics (see backend/app/metrics.py). NULL means unknown.
+    engaged_duration = Column(Float, nullable=True)       # s with openpilot enabled (incl. overriding)
+    override_duration = Column(Float, nullable=True)      # s of that spent overriding
+    engagement_percentage = Column(Float, nullable=True)  # engaged_duration / duration * 100
+    engaged_miles = Column(Float, nullable=True)          # miles with openpilot enabled (incl. overriding)
+    override_miles = Column(Float, nullable=True)         # miles of that spent overriding
+    disengaged_miles = Column(Float, nullable=True)       # miles driven with openpilot off
+    disengagement_count = Column(Integer, nullable=True)  # engaged -> disengaged transitions
+
+    # Where the engagement numbers came from: events | partial | none | estimated
+    engagement_source = Column(String, nullable=False, default="none")
+    segment_count = Column(Integer, nullable=True)
+    segments_measured = Column(Integer, nullable=True)
+    longest_engaged_miles = Column(Float, nullable=True)  # longest stretch without disengaging
+    metrics_version = Column(Integer, nullable=True)      # metrics.METRICS_VERSION used
+
+    created_at = Column(DateTime, default=utcnow_naive)
+    updated_at = Column(DateTime, default=utcnow_naive, onupdate=utcnow_naive)
+
+
+class AppConfig(Base):
+    __tablename__ = "app_config"
+
+    key = Column(String, primary_key=True, index=True)
+    value = Column(String, nullable=True)
+    updated_at = Column(DateTime, default=utcnow_naive, onupdate=utcnow_naive)

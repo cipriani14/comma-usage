@@ -1,0 +1,17 @@
+venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.pyo
+*.pyd
+.Python
+env/
+.env
+.git/
+.gitignore
+comma_usage.db
+data/
+tests/
+requirements-dev.txt
+.pytest_cache/
+*.md

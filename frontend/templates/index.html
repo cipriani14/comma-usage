@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Comma Connect Drive Metrics</title>
+  <!-- Vendored, version-pinned libraries (Chart.js 4.4.9, Lucide 0.468.0) -->
+  <script src="/static/vendor/chart.umd.js?v={{ asset_version }}" defer></script>
+  <script src="/static/vendor/lucide.min.js?v={{ asset_version }}" defer></script>
+  <!-- Custom Modern Design System CSS -->
+  <link rel="stylesheet" href="/static/css/style.css?v={{ asset_version }}">
+</head>
+<body>
+
+  <!-- Top Navigation Header -->
+  <header class="nav-header">
+    <div class="nav-container">
+      <div class="brand-wrapper">
+        <div class="brand-icon">
+          <i data-lucide="navigation" style="width: 20px; height: 20px;"></i>
+        </div>
+        <div>
+          <h1 class="brand-title">
+            Comma connect drive metrics
+            <span class="version-badge">v{{ app_version }}</span>
+          </h1>
+        </div>
+      </div>
+
+      <!-- Header actions & status -->
+      <div class="nav-actions">
+        <span id="sync-status-badge" class="status-pill">
+          <span class="status-dot"></span>
+          Not synced
+        </span>
+
+        <button data-action="open-settings" class="btn-secondary">
+          <i data-lucide="settings" style="width: 14px; height: 14px; color: #10B981;"></i>
+          <span>Settings</span>
+        </button>
+
+        <button id="btn-sync" data-action="sync" class="btn-primary">
+          <i data-lucide="refresh-cw" id="sync-icon" style="width: 14px; height: 14px;"></i>
+          <span>Sync now</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content Container -->
+  <main class="main-content">
+    
+    <!-- Toast Notifications -->
+    <div id="toast-container"></div>
+
+    <!-- Token / sync problems -->
+    <div id="alert-banner" class="alert-banner hidden" role="alert">
+      <i data-lucide="alert-triangle" style="width: 18px; height: 18px; flex-shrink: 0;"></i>
+      <span id="alert-banner-text"></span>
+      <button data-action="open-settings" class="btn-secondary alert-banner-action">Open settings</button>
+    </div>
+
+    <!-- Section Header & Controls -->
+    <div class="section-header-bar">
+      <div class="section-title-group">
+        <h2>Overview & key metrics</h2>
+        <p>Track openpilot engagement percentage, miles driven, and assist overrides</p>
+      </div>
+
+      <div class="header-controls">
+        <!-- Info Badge explaining combined full & assisted control -->
+        <div class="status-pill" style="border-color: rgba(16, 185, 129, 0.25); background: rgba(16, 185, 129, 0.08); color: var(--text-secondary);">
+          <i data-lucide="info" style="width: 13px; height: 13px; color: #10B981; margin-right: 0.35rem;"></i>
+          <span id="coverage-note">Comma totals include full control &amp; assisted steering</span>
+        </div>
+
+        <!-- Date Range Filter Pills -->
+        <div class="filter-pills">
+          <button data-range="7d" id="pill-7d" class="range-pill active">
+            Last 7 days
+          </button>
+          <button data-range="30d" id="pill-30d" class="range-pill">
+            Last 30 days
+          </button>
+          <button data-range="all" id="pill-all" class="range-pill">
+            All time
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Key Metrics Grid -->
+    <div class="cards-grid">
+      <!-- Total Drives Card -->
+      <div class="glass-card">
+        <div class="card-top">
+          <span>Total drives</span>
+          <div class="card-icon">
+            <i data-lucide="car" style="width: 16px; height: 16px; color: #10B981;"></i>
+          </div>
+        </div>
+        <div class="card-value-group">
+          <div>
+            <span id="metric-total-drives" class="card-big-number">--</span>
+            <span class="card-unit">trips</span>
+          </div>
+        </div>
+        <div id="metric-total-drives-note" class="card-note"></div>
+      </div>
+
+      <!-- Total Miles Card -->
+      <div class="glass-card">
+        <div class="card-top">
+          <span>Total miles</span>
+          <div class="card-icon">
+            <i data-lucide="map-pin" style="width: 16px; height: 16px; color: #3B82F6;"></i>
+          </div>
+        </div>
+        <div class="card-value-group">
+          <div>
+            <span id="metric-total-miles" class="card-big-number">--</span>
+            <span class="card-unit">mi</span>
+          </div>
+        </div>
+        <div id="metric-total-miles-note" class="card-note"></div>
+      </div>
+
+      <!-- Comma Enabled Miles Card -->
+      <div class="glass-card">
+        <div class="card-top">
+          <span id="label-comma-miles">Comma-enabled miles</span>
+          <div class="card-icon" style="background: rgba(16, 185, 129, 0.12); color: #10B981;">
+            <i data-lucide="cpu" style="width: 16px; height: 16px;"></i>
+          </div>
+        </div>
+        <div class="card-value-group">
+          <div>
+            <span id="metric-engaged-miles" class="card-big-number" style="color: #10B981;">--</span>
+            <span class="card-unit">mi</span>
+          </div>
+          <span id="metric-engaged-miles-pct" class="card-badge">--%</span>
+        </div>
+      </div>
+
+      <!-- Human Driven Miles Card -->
+      <div class="glass-card">
+        <div class="card-top">
+          <span id="label-human-miles">Human-driven miles</span>
+          <div class="card-icon" style="background: rgba(99, 102, 241, 0.12); color: #6366F1;">
+            <i data-lucide="user" style="width: 16px; height: 16px;"></i>
+          </div>
+        </div>
+        <div class="card-value-group">
+          <div>
+            <span id="metric-disengaged-miles" class="card-big-number" style="color: #A5B4FC;">--</span>
+            <span class="card-unit">mi</span>
+          </div>
+          <span id="metric-disengaged-miles-pct" class="card-badge" style="background: rgba(99, 102, 241, 0.12); color: #A5B4FC; border-color: rgba(99, 102, 241, 0.2);">--%</span>
+        </div>
+      </div>
+
+      <!-- Overall Engagement Card -->
+      <div class="glass-card" style="border-color: rgba(16, 185, 129, 0.25);">
+        <div class="card-top">
+          <span>Overall engagement</span>
+          <div class="card-icon" style="background: rgba(16, 185, 129, 0.2); color: #34D399;">
+            <i data-lucide="zap" style="width: 16px; height: 16px;"></i>
+          </div>
+        </div>
+        <div class="card-value-group">
+          <div>
+            <span id="metric-overall-engagement" class="card-big-number" style="color: #34D399;">--%</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Feature 1: Autonomy & Disengagement Row -->
+    <div class="cards-grid">
+      <!-- Disengagements / 100 Mi -->
+      <div class="glass-card">
+        <div class="card-top">
+          <span>Disengagements / 100 mi</span>
+          <div class="card-icon" style="background: rgba(245, 158, 11, 0.12); color: #F59E0B;">
+            <i data-lucide="alert-triangle" style="width: 16px; height: 16px;"></i>
+          </div>
+        </div>
+        <div class="card-value-group">
+          <div>
+            <span id="metric-disengagements-rate" class="card-big-number" style="color: #F59E0B;">--</span>
+            <span class="card-unit">per 100 mi</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Longest Clean Drive -->
+      <div class="glass-card">
+        <div class="card-top">
+          <span>Longest clean drive streak</span>
+          <div class="card-icon" style="background: rgba(59, 130, 246, 0.12); color: #60A5FA;">
+            <i data-lucide="sparkles" style="width: 16px; height: 16px;"></i>
+          </div>
+        </div>
+        <div class="card-value-group">
+          <div>
+            <span id="metric-clean-streak" class="card-big-number" style="color: #60A5FA;">--</span>
+            <span class="card-unit">mi disengagement-free</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Autonomy Health Score -->
+      <div class="glass-card" style="border-color: rgba(16, 185, 129, 0.3);">
+        <div class="card-top">
+          <span>Autonomy health score</span>
+          <div class="card-icon" style="background: rgba(16, 185, 129, 0.2); color: #10B981;">
+            <i data-lucide="shield-check" style="width: 16px; height: 16px;"></i>
+          </div>
+        </div>
+        <div class="card-value-group">
+          <div>
+            <span id="metric-health-score" class="card-big-number" style="color: #10B981;">--</span>
+            <span class="card-unit">/ 100</span>
+          </div>
+          <span id="metric-health-label" class="card-badge" style="background: rgba(16, 185, 129, 0.15); color: #34D399;">--</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Feature 2: Trip Category Breakdown -->
+    <div class="section-title-group" style="margin-top: 0.5rem;">
+      <h2>Trip category breakdown</h2>
+      <p>Compare openpilot engagement across city errands, regional commutes, and highway road trips</p>
+    </div>
+
+    <div class="categories-grid">
+      <!-- City -->
+      <div class="category-card">
+        <div class="category-header">
+          <span>🏙️ City Errands (&lt;10 mi)</span>
+          <span id="cat-city-pct" style="color: #10B981; font-weight: 700;">--%</span>
+        </div>
+        <div class="progress-bar-bg">
+          <div id="cat-city-bar" class="progress-bar-fill" style="width: 0%;"></div>
+        </div>
+        <div style="display: flex; justify-content: space-between; font-size: 0.72rem; color: var(--text-muted);">
+          <span id="cat-city-count">0 trips</span>
+          <span id="cat-city-miles">0.0 miles total</span>
+        </div>
+      </div>
+
+      <!-- Commute -->
+      <div class="category-card">
+        <div class="category-header">
+          <span>🚗 Regional Commutes (10-40 mi)</span>
+          <span id="cat-commute-pct" style="color: #10B981; font-weight: 700;">--%</span>
+        </div>
+        <div class="progress-bar-bg">
+          <div id="cat-commute-bar" class="progress-bar-fill" style="width: 0%;"></div>
+        </div>
+        <div style="display: flex; justify-content: space-between; font-size: 0.72rem; color: var(--text-muted);">
+          <span id="cat-commute-count">0 trips</span>
+          <span id="cat-commute-miles">0.0 miles total</span>
+        </div>
+      </div>
+
+      <!-- Highway -->
+      <div class="category-card">
+        <div class="category-header">
+          <span>🛣️ Highway Road Trips (&gt;40 mi)</span>
+          <span id="cat-highway-pct" style="color: #10B981; font-weight: 700;">--%</span>
+        </div>
+        <div class="progress-bar-bg">
+          <div id="cat-highway-bar" class="progress-bar-fill" style="width: 0%;"></div>
+        </div>
+        <div style="display: flex; justify-content: space-between; font-size: 0.72rem; color: var(--text-muted);">
+          <span id="cat-highway-count">0 trips</span>
+          <span id="cat-highway-miles">0.0 miles total</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Feature 4: Weekly Driving Heatmap & Charts Section -->
+    <div class="charts-grid">
+      <!-- Heatmap Card -->
+      <div class="chart-card">
+        <div class="chart-header">
+          <div>
+            <h3 class="chart-title">Weekly driving density heatmap</h3>
+            <p class="chart-subtitle">Driving volume across days of the week and time slots</p>
+          </div>
+        </div>
+        
+        <div id="heatmap-grid" class="heatmap-container">
+          <!-- Populated by JS -->
+        </div>
+
+        <div style="display: flex; align-items: center; justify-content: flex-end; gap: 0.5rem; font-size: 0.7rem; color: var(--text-muted); margin-top: 0.5rem;">
+          <span>Less active</span>
+          <div style="display: flex; gap: 3px;">
+            <span style="width: 10px; height: 10px; border-radius: 2px; background: rgba(30, 41, 59, 0.8);"></span>
+            <span style="width: 10px; height: 10px; border-radius: 2px; background: rgba(16, 185, 129, 0.3);"></span>
+            <span style="width: 10px; height: 10px; border-radius: 2px; background: rgba(16, 185, 129, 0.6);"></span>
+            <span style="width: 10px; height: 10px; border-radius: 2px; background: #10B981;"></span>
+          </div>
+          <span>More active</span>
+        </div>
+      </div>
+
+      <!-- Chart 1: Engagement Rate per Trip -->
+      <div class="chart-card">
+        <div class="chart-header">
+          <div>
+            <h3 class="chart-title">Engagement rate per trip</h3>
+            <p class="chart-subtitle">Percentage of trip distance driven under openpilot control</p>
+          </div>
+          <span id="chart-trips-count" style="font-family: var(--font-mono); font-size: 0.72rem; color: var(--text-muted);">0 trips</span>
+        </div>
+        <div class="chart-canvas-container">
+          <canvas id="engagementChart"></canvas>
+        </div>
+      </div>
+    </div>
+
+    <!-- Miles Breakdown Chart -->
+    <div class="chart-card">
+      <div class="chart-header">
+        <div>
+          <h3 class="chart-title">Miles breakdown over time</h3>
+          <p class="chart-subtitle">Comparison of Comma vs manual human miles</p>
+        </div>
+        <div style="display: flex; gap: 0.85rem; font-size: 0.72rem; color: var(--text-secondary);">
+          <span style="display: flex; align-items: center; gap: 0.35rem;">
+            <span style="width: 8px; height: 8px; border-radius: 50%; background: #10B981; display: inline-block;"></span> Comma
+          </span>
+          <span style="display: flex; align-items: center; gap: 0.35rem;">
+            <span style="width: 8px; height: 8px; border-radius: 50%; background: #6366F1; display: inline-block;"></span> Manual
+          </span>
+        </div>
+      </div>
+      <div class="chart-canvas-container">
+        <canvas id="milesChart"></canvas>
+      </div>
+    </div>
+
+    <!-- Feature 5: Achievements & Milestones -->
+    <div class="section-title-group" style="margin-top: 0.5rem;">
+      <h2>Achievements & milestones</h2>
+      <p>Unlock driving milestones as you build up openpilot miles</p>
+    </div>
+
+    <div id="achievements-grid" class="badges-grid">
+      <!-- Populated by JS -->
+    </div>
+
+    <!-- Drives Log Table -->
+    <div class="table-card">
+      <div class="table-header-bar">
+        <div>
+          <h3 class="chart-title">Recorded drive logs</h3>
+          <p class="chart-subtitle">Detailed breakdown of individual trips synced from Comma Connect</p>
+        </div>
+
+        <div class="search-input-wrapper">
+          <i data-lucide="search"></i>
+          <input type="text" id="table-search" placeholder="Filter route name..." autocomplete="off" class="search-input">
+        </div>
+      </div>
+
+      <div class="table-wrapper">
+        <table class="custom-table">
+          <thead>
+            <tr>
+              <th>Date & time</th>
+              <th>Route identifier</th>
+              <th class="text-right">Distance</th>
+              <th class="text-right">Duration</th>
+              <th class="text-right">Comma miles</th>
+              <th class="text-right">Disengagements</th>
+              <th class="text-right">Engagement</th>
+            </tr>
+          </thead>
+          <tbody id="routes-table-body">
+            <tr>
+              <td colspan="7" style="text-align: center; padding: 2.5rem; color: var(--text-muted);">
+                Loading drive records...
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+  </main>
+
+  <!-- Footer -->
+  <footer>
+    <p>Comma Connect Drive Metrics Tracker &bull; Built for comma 3X &amp; comma four</p>
+  </footer>
+
+  <!-- Settings Popup Modal -->
+  <div id="settings-modal" class="modal-backdrop hidden">
+    <div class="modal-popup">
+      <div class="modal-header">
+        <h3 class="modal-title">
+          <i data-lucide="sliders" style="width: 18px; height: 18px; color: #10B981;"></i>
+          Settings & credentials
+        </h3>
+        <button data-action="close-settings" style="background: none; border: none; color: var(--text-muted); cursor: pointer; padding: 4px;">
+          <i data-lucide="x" style="width: 18px; height: 18px;"></i>
+        </button>
+      </div>
+
+      <form id="settings-form" style="display: flex; flex-direction: column; gap: 1rem;">
+        <div class="form-group">
+          <label class="form-label">Comma JWT token</label>
+          <input type="password" id="input-jwt" placeholder="Leave blank to keep the saved token" autocomplete="off" class="form-input">
+          <span id="jwt-status" class="form-hint"></span>
+          <span class="form-hint">Get your token from <a href="https://jwt.comma.ai" target="_blank" rel="noopener noreferrer" style="color: #10B981; text-decoration: underline;">jwt.comma.ai</a></span>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">Dongle ID (device identifier)</label>
+          <input type="text" id="input-dongle" placeholder="Auto-detected from token if left blank" class="form-input">
+          <span class="form-hint">16 characters, e.g. 1a2b3c4d5e6f7a8b</span>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label">First sync time (local time)</label>
+          <input type="time" id="input-sync-time" value="03:00" class="form-input" style="color-scheme: dark;">
+          <span class="form-hint">Detected location timezone: <strong id="user-tz-display" style="color: #10B981; font-family: var(--font-mono);">Detecting...</strong></span>
+        </div>
+
+        <div style="display: flex; align-items: center; justify-content: flex-end; gap: 0.75rem; border-top: 1px solid var(--border-subtle); padding-top: 1rem;">
+          <button type="button" data-action="close-settings" class="btn-secondary">Cancel</button>
+          <button type="submit" class="btn-primary">Save settings</button>
+        </div>
+      </form>
+
+      <div class="sync-info-section">
+        <label class="form-label">Sync status</label>
+        <span id="sync-schedule" class="form-hint"></span>
+        <span id="sync-history" class="form-hint"></span>
+        <span class="form-hint">
+          comma only lists the last ~3 days of drives, so the app syncs several times a day.
+          Older drives the app missed can be recovered from your device: switch the car on,
+          wait a minute, then click Sync now.
+        </span>
+      </div>
+    </div>
+  </div>
+
+  <!-- JavaScript Application Logic -->
+  <script src="/static/js/app.js?v={{ asset_version }}" defer></script>
+</body>
+</html>
