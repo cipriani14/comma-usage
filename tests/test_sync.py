@@ -12,10 +12,11 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from backend.app import comma_api
-from backend.app.comma_api import CommaAuthError, CommaClient, jwt_expiry
+from backend.app.comma_api import CommaAPIError, CommaAuthError, CommaClient, jwt_expiry
 from backend.app.database import Base, init_db
 from backend.app.models import Route
 from backend.app.sync import (
+    MODEL_VERSION,
     seed_demo_routes, get_config_val, set_config_val, sync_routes_from_comma,
 )
 
@@ -50,7 +51,7 @@ class FakeClient:
     """Stands in for CommaClient, serving the fixture route's files."""
 
     def __init__(self, routes, devices=None, auth_error=False, missing_segments=(),
-                 archive=None, on_device=None):
+                 archive=None, on_device=None, logs=None, public=None):
         """routes: what the 3-day listing shows; archive: every route comma
         still has by name; on_device: route names the device holds (None = offline)."""
         self.routes = routes
@@ -63,6 +64,9 @@ class FakeClient:
         self.missing_segments = set(missing_segments)
         self.windows = []
         self.files_fetched = 0
+        self.logs = logs or {}      # route name -> qlogs by segment, or an exception to raise
+        self.public = public or {}  # end of a public URL -> text, or an exception
+        self.log_requests = []
 
     def __call__(self, token):  # used as client_factory
         self.token = token
@@ -106,6 +110,26 @@ class FakeClient:
 
     def device_route_names(self, dongle):
         return self.on_device
+
+    def route_log_urls(self, fullname):
+        self.log_requests.append(fullname)
+        name = fullname.split("|")[1]
+        result = self.logs.get(name, [])
+        if isinstance(result, Exception):
+            raise result
+        return [f"{name}/{i}" for i in range(len(result))]
+
+    def log_file(self, url):
+        name, i = url.split("/")
+        return self.logs[name][int(i)]
+
+    def public_text(self, url):
+        for suffix, result in self.public.items():
+            if url.endswith(suffix):
+                if isinstance(result, Exception):
+                    raise result
+                return result
+        return None
 
     def route_file(self, url, segment, name):
         self.files_fetched += 1
@@ -414,6 +438,101 @@ def test_device_offline_returns_none():
     assert c.device_route_names(DONGLE) is None
 
 
+# --- driving models --------------------------------------------------------
+
+FIXTURES = Path(__file__).parent / "fixtures"
+PICKED_LOG = (FIXTURES / "bluepilot_picked_model.qlog.zst").read_bytes()
+DEFAULT_LOG = (FIXTURES / "bluepilot_default_model.qlog.zst").read_bytes()
+
+
+def models_of(db):
+    db.expire_all()
+    return {r.route_name.split("|")[1]: (r.model_name, r.model_checked) for r in db.query(Route)}
+
+
+def test_models_are_read_once_from_logs(db_session):
+    client = FakeClient([route_at(now() - timedelta(days=1), "a"), route_at(now() - timedelta(hours=5), "b")],
+                        logs={"a": [PICKED_LOG], "b": [DEFAULT_LOG]},
+                        public={"/models/model_name.py": 'DEFAULT_MODEL = "CD210"'})
+    _, msg = sync_routes_from_comma(db_session, client_factory=client)
+    assert "Successfully" in msg
+    assert models_of(db_session) == {"a": ("Test Model (November 05, 2026)", MODEL_VERSION), "b": ("CD210 (Default)", MODEL_VERSION)}
+    assert db_session.query(Route).first().software == "bp-7.1 e2032cf"
+    client.log_requests.clear()
+    sync_routes_from_comma(db_session, client_factory=client)
+    assert client.log_requests == []
+
+
+def test_unnamed_default_model_is_labelled_by_build(db_session):
+    client = FakeClient([route_at(now() - timedelta(days=1), "a")], logs={"a": [DEFAULT_LOG]})
+    sync_routes_from_comma(db_session, client_factory=client)
+    assert models_of(db_session)["a"] == ("Default (bp-7.1 e2032cf)", MODEL_VERSION)
+
+
+def test_model_failures_never_fail_the_sync(db_session):
+    client = FakeClient([route_at(now() - timedelta(hours=h), n) for h, n in ((9, "a"), (6, "b"), (3, "c"), (1, "d"))],
+                        logs={"a": CommaAPIError("down"), "b": [b"junk"], "d": [DEFAULT_LOG]},
+                        public={"/models/model_name.py": CommaAPIError("down")})
+    added, msg = sync_routes_from_comma(db_session, client_factory=client)
+    assert added == 4 and "Successfully" in msg
+    # Unreachable (a, d) and not yet uploaded (c) are retried; unreadable (b) is not.
+    assert models_of(db_session) == {"a": (None, None), "b": (None, MODEL_VERSION), "c": (None, None), "d": (None, None)}
+
+
+def test_old_drives_are_backfilled_or_given_up_on(db_session):
+    old = now() - timedelta(days=90)
+    legacy_row(db_session, "kept", old, source="none")
+    legacy_row(db_session, "gone", old, source="none")
+    sync_routes_from_comma(db_session, client_factory=FakeClient([], logs={"kept": [PICKED_LOG]}))
+    assert models_of(db_session) == {"kept": ("Test Model (November 05, 2026)", MODEL_VERSION), "gone": (None, MODEL_VERSION)}
+
+
+JOINING_LOG = (FIXTURES / "bluepilot_jetlink_joining.qlog.zst").read_bytes()  # engaged: 30 small, 50 big
+RUNNING_LOG = (FIXTURES / "bluepilot_jetlink_running.qlog.zst").read_bytes()  # engaged: 120 big
+BIG_SHA = "be6030a8b0c6a5a0d8b77675c6f1bd652ccfc32c818fbb914b2bc4a8799345b7"
+JETLINK_PUBLIC = {"/models/model_name.py": 'DEFAULT_MODEL = "CD210"',
+                  "/index/v1.json": json.dumps({"models": [{"oid": BIG_SHA, "name": "Fairy Tale"}]})}
+
+
+def jetlink_sync(db, logs, start=None, public=JETLINK_PUBLIC, segments=2):
+    client = FakeClient([route_at(start or now() - timedelta(hours=5), "j", n_segments=segments)],
+                        logs={"j": logs}, public=public)
+    _, msg = sync_routes_from_comma(db, client_factory=client)
+    assert "Successfully" in msg
+    db.expire_all()
+    return db.query(Route).one()
+
+
+def test_jetlink_drive_is_named_after_the_big_model_that_ran(db_session):
+    r = jetlink_sync(db_session, [JOINING_LOG, RUNNING_LOG])
+    # The built model, not the newer pick that wasn't ready.
+    assert r.model_name == "Fairy Tale via JetLink"
+    assert r.jetlink_share == pytest.approx(170 / 200)
+    assert r.model_checked == MODEL_VERSION
+
+
+def test_jetlink_drive_with_both_models_is_mixed(db_session):
+    r = jetlink_sync(db_session, [JOINING_LOG], segments=1)
+    assert r.model_name == "Mixed: Fairy Tale via JetLink + CD210 (Default)"
+    assert r.jetlink_share == pytest.approx(50 / 80)
+
+
+def test_jetlink_drive_is_read_again_until_all_logs_are_uploaded(db_session):
+    r = jetlink_sync(db_session, [JOINING_LOG])
+    assert r.model_name.startswith("Mixed") and r.model_checked is None
+    r = jetlink_sync(db_session, [JOINING_LOG, RUNNING_LOG], start=r.start_time)
+    assert r.model_name == "Fairy Tale via JetLink" and r.model_checked == MODEL_VERSION
+
+
+def test_jetlink_index_down_is_retried_and_unlisted_models_are_not_guessed(db_session):
+    down = {**JETLINK_PUBLIC, "/index/v1.json": CommaAPIError("down")}
+    r = jetlink_sync(db_session, [RUNNING_LOG, RUNNING_LOG], public=down)
+    assert (r.model_name, r.model_checked) == (None, None)
+    r = jetlink_sync(db_session, [RUNNING_LOG, RUNNING_LOG], start=r.start_time,
+                     public={"/index/v1.json": '{"models": []}'})
+    assert r.model_name == "Unlisted model be6030a via JetLink"
+
+
 # --- database --------------------------------------------------------------
 
 def test_migration_adds_columns_and_marks_old_rows_estimated():
@@ -429,8 +548,8 @@ def test_migration_adds_columns_and_marks_old_rows_estimated():
     init_db(engine)
     init_db(engine)  # idempotent
     with engine.connect() as conn:
-        row = conn.execute(text("SELECT engagement_source, disengagement_count FROM routes")).one()
-    assert row == ("estimated", None)
+        row = conn.execute(text("SELECT engagement_source, disengagement_count, model_name FROM routes")).one()
+    assert row == ("estimated", None, None)
 
 
 def test_seed_demo_routes_idempotency(db_session):

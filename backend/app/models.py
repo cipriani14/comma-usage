@@ -30,6 +30,12 @@ class Route(Base):
     longest_engaged_miles = Column(Float, nullable=True)  # longest stretch without disengaging
     metrics_version = Column(Integer, nullable=True)      # metrics.METRICS_VERSION used
 
+    # From the drive's log (see backend/app/drivelog.py).
+    model_name = Column(String, nullable=True)      # driving model; NULL means unknown
+    software = Column(String, nullable=True)        # branch and short commit
+    jetlink_share = Column(Float, nullable=True)    # 0-1 driven by JetLink's big model; NULL with JetLink off
+    model_checked = Column(Integer, nullable=True)  # sync.MODEL_VERSION once settled; else tried on the next sync
+
     created_at = Column(DateTime, default=utcnow_naive)
     updated_at = Column(DateTime, default=utcnow_naive, onupdate=utcnow_naive)
 

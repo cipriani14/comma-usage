@@ -10,7 +10,8 @@ part, so they cannot be guessed. Each sync therefore:
   2. asks the device (via athena, only works while it is online) which drives
      it still holds, and fetches any the app is missing by name;
   3. re-measures stored drives that only have estimates, by name;
-  4. compares comma's lifetime drive count with what is stored, to report gaps.
+  4. reads each drive's driving model from its log;
+  5. compares comma's lifetime drive count with what is stored, to report gaps.
 
 Syncing at least every few hours keeps step 1 inside comma's listing window,
 so steps 2 and 3 are only needed to repair the past.
@@ -29,6 +30,10 @@ from sqlalchemy import func, true
 from sqlalchemy.orm import Session
 
 from backend.app.comma_api import CommaAPIError, CommaAuthError, CommaClient, jwt_expiry
+from backend.app.drivelog import (
+    JETLINK_INDEX_URL, DriveSoftware, LogFormatError, ModelUsage, default_model_urls,
+    parse_default_model, parse_jetlink_index, read_drive_software, read_model_usage,
+)
 from backend.app.metrics import (
     METRICS_VERSION, SOURCE_EVENTS, SOURCE_ESTIMATED, SOURCE_NONE, SOURCE_PARTIAL,
     compute_route_metrics, segment_numbers,
@@ -53,6 +58,13 @@ UNAVAILABLE_KEY = "device_routes_unavailable"
 # comma counts but nobody has are gone from the device too.
 DEVICE_CHECKED_KEY = "device_checked_at"
 UNAVAILABLE_MAX = 5000
+
+# Raised when drives' models should be read again (Route.model_checked).
+MODEL_VERSION = 2
+# A drive counts as one model's when that model drove at least this share of it.
+MAIN_MODEL_SHARE = 0.8
+# Logs of a drive upload over hours; after this, go by the ones that made it.
+LOG_UPLOAD_DAYS = 3
 
 # Serialises syncs so the scheduler and manual triggers never run concurrently.
 sync_lock = threading.Lock()
@@ -329,6 +341,12 @@ def _run_sync(db: Session, client_factory: Callable[[str], CommaClient]) -> Sync
             if deferred:
                 notes.append(f"{deferred} more drives will be processed on the next sync")
 
+            # 4. The driving model of each drive, from its log.
+            progress.phase = "reading models"
+            waiting = _read_models(db, client, pool, dongle_id, now)
+            if waiting:
+                notes.append(f"{waiting} more drives will have their model read on the next sync")
+
             missing = _missing_count(db, dongle_id)
             if missing and not device_online and not get_config_val(db, DEVICE_CHECKED_KEY):
                 notes.append(
@@ -366,6 +384,133 @@ def _measure_and_save(client: CommaClient, pool: ThreadPoolExecutor, route: Dict
         return False
     writer.save(row, existing)
     return True
+
+
+def _default_model(client: CommaClient, software: DriveSoftware) -> str:
+    """Name of the model a build uses when none is picked on the device."""
+    for url in default_model_urls(software):
+        source = client.public_text(url)
+        name = parse_default_model(source) if source else None
+        if name:
+            return name
+    # The build doesn't name it. Models can change between builds, so say which.
+    return f"Default ({_software_label(software)})"
+
+
+def _software_label(software: DriveSoftware) -> str:
+    return " ".join(p for p in (software.branch, software.commit[:7]) if p) or "unknown build"
+
+
+@dataclass
+class _DriveLogs:
+    software: Optional[DriveSoftware] = None
+    usage: Optional[ModelUsage] = None  # only for drives with JetLink on
+    segments: int = 0                   # logs uploaded so far
+    unreadable: bool = False
+
+
+def _fetch_drive_logs(client: CommaClient, name: str) -> _DriveLogs:
+    """Raises CommaAPIError when it is worth trying again."""
+    out = _DriveLogs()
+    try:
+        urls = client.route_log_urls(name)
+        out.segments = len(urls)
+        raw = client.log_file(urls[0]) if urls else None
+        if raw is None:
+            return out
+        out.software = read_drive_software(raw)
+    except ValueError as e:  # LogFormatError, or not a valid comma route name
+        logger.warning("Could not read the model of a drive: %s", e)
+        out.unreadable = True
+        return out
+    if out.software.jetlink:
+        # The big model joins and leaves during a drive, so every segment counts.
+        out.usage = ModelUsage()
+        for i, url in enumerate(urls):
+            if i:
+                raw = client.log_file(url)
+            try:
+                if raw is not None:
+                    out.usage.add(read_model_usage(raw))
+            except LogFormatError as e:
+                logger.warning("Skipping an unreadable log segment: %s", e)
+    return out
+
+
+class _ModelNames:
+    """Names of the models in use, looking up public files at most once per sync."""
+
+    def __init__(self, client: CommaClient):
+        self.client = client
+        self._cache: Dict[str, Any] = {}
+
+    def _once(self, key: str, lookup: Callable[[], Any]) -> Any:
+        if key not in self._cache:
+            try:
+                self._cache[key] = lookup()
+            except CommaAPIError as e:
+                self._cache[key] = e
+        if isinstance(self._cache[key], CommaAPIError):
+            raise self._cache[key]
+        return self._cache[key]
+
+    def small(self, software: DriveSoftware) -> str:
+        return software.model or self._once(
+            software.commit, lambda: _default_model(self.client, software))
+
+    def big(self, software: DriveSoftware) -> str:
+        # What JetLink had built is what runs, even while a newer pick is being prepared.
+        sha = software.big_model_sha
+        name = None
+        if sha:
+            name = self._once(JETLINK_INDEX_URL, lambda: parse_jetlink_index(
+                self.client.public_text(JETLINK_INDEX_URL) or "")).get(sha)
+        # An unlisted file isn't necessarily the pick, so don't borrow its name.
+        name = name or (f"Unlisted model {sha[:7]}" if sha else software.big_model or "Default big model")
+        return f"{name} via JetLink"
+
+    def label(self, software: DriveSoftware, big_share: Optional[float]) -> str:
+        if not big_share or big_share <= 1 - MAIN_MODEL_SHARE:
+            return self.small(software)
+        if big_share >= MAIN_MODEL_SHARE:
+            return self.big(software)
+        return f"Mixed: {self.big(software)} + {self.small(software)}"
+
+
+def _read_models(db: Session, client: CommaClient, pool: ThreadPoolExecutor,
+                 dongle_id: str, now: datetime) -> int:
+    """Fill in the model of drives that don't have one yet, newest first.
+    Returns how many are left for the next sync."""
+    query = db.query(Route).filter(
+        Route.dongle_id == dongle_id,
+        Route.model_checked.is_(None) | (Route.model_checked < MODEL_VERSION))
+    total = query.count()
+    routes = query.order_by(Route.start_time.desc()).limit(MAX_LOOKUPS_PER_SYNC).all()
+    progress.routes_total += len(routes)
+    names = _ModelNames(client)
+    jobs = [pool.submit(_fetch_drive_logs, client, r.route_name) for r in routes]
+
+    for route, job in zip(routes, jobs):
+        try:
+            logs = job.result()
+            if logs.software is None:
+                # Logs of recent drives may still be uploading; older ones won't appear.
+                settled = logs.unreadable or route.start_time < now - timedelta(days=RECHECK_DAYS)
+            else:
+                share = logs.usage.big_share if logs.usage else None
+                route.software = _software_label(logs.software)
+                route.jetlink_share = share
+                route.model_name = names.label(logs.software, share)
+                settled = (not logs.software.jetlink
+                           or logs.segments >= (route.segment_count or 0)
+                           or route.start_time < now - timedelta(days=LOG_UPLOAD_DAYS))
+            if settled:
+                route.model_checked = MODEL_VERSION
+        except CommaAPIError as e:
+            logger.warning("Could not read the model of a drive this time: %s", e)
+        db.commit()
+        progress.routes_done += 1
+    return total - len(routes)
 
 
 def _missing_count(db: Session, dongle_id: str) -> int:
@@ -460,6 +605,9 @@ def seed_demo_routes(db: Session, count: int = 35) -> int:
             longest_engaged_miles=round(engaged_miles * (1.0 if eng_pct >= 95 else 0.5), 2),
             metrics_version=METRICS_VERSION,
             engagement_source=SOURCE_EVENTS,
+            model_name="CD210 (Default)" if i >= 15 else "Demo Model",
+            software="demo",
+            model_checked=MODEL_VERSION,
             segment_count=int(duration_sec // 60) + 1,
             segments_measured=int(duration_sec // 60) + 1,
         ))

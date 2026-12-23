@@ -207,6 +207,7 @@ async function loadDashboardData() {
 
     updateMetricCards(data.summary);
     renderCategoryBreakdown(data.summary.categories);
+    renderModels(data.summary.models);
     renderWeeklyHeatmap(data.summary.weekly_heatmap);
     renderAchievements(data.summary.achievements);
     renderCharts(data.trip_breakdown);
@@ -277,6 +278,39 @@ function renderCategoryBreakdown(categories) {
     setText(`cat-${key}-count`, `${cat.count} trips`);
     setText(`cat-${key}-miles`, `${cat.total_miles.toFixed(1)} mi total`);
   }
+}
+
+// Model names as shown; the full name is in the tooltip.
+// "Fairy Tale Model v1.1 (November 20, 2026) via JetLink" -> "Fairy Tale v1.1 · JetLink"
+function shortModelName(name) {
+  const short = name
+    .replace(/ \([A-Z][a-z]+ \d{1,2}, \d{4}\)/g, '')
+    .replace(/ Model(?= v\d| via JetLink| \+|$)/g, '');
+  return short.startsWith('Mixed: ')
+    ? short.replace(' via JetLink', '').replace(/ \(Default\)$/, '')
+    : short.replace(/ via JetLink$/, ' · JetLink');
+}
+
+// Render the driving model comparison
+function renderModels(models) {
+  const card = document.getElementById('models-card');
+  const tbody = document.getElementById('models-table-body');
+  if (!card || !tbody) return;
+  const known = (models || []).some(m => m.name);
+  card.classList.toggle('hidden', !known);
+  if (!known) return;
+  // Two builds of a model can differ only by date: show those in full.
+  const shorts = models.map(m => m.name ? shortModelName(m.name) : 'Unknown');
+  const label = (m, i) => shorts.filter(s => s === shorts[i]).length > 1 && m.name ? m.name : shorts[i];
+  tbody.innerHTML = models.map((m, i) => `
+    <tr>
+      <td style="font-weight: 500; color: var(--text-primary);" title="${escapeHtml(m.name || '')}">${escapeHtml(label(m, i))}</td>
+      <td class="text-right">${m.drives}</td>
+      <td class="text-right">${fmtMiles(m.total_miles)}</td>
+      <td class="text-right">${m.engagement_percentage == null ? '—' : `${m.engagement_percentage.toFixed(1)}%`}</td>
+      <td class="text-right">${m.disengagements_per_100_miles == null ? '—' : m.disengagements_per_100_miles.toFixed(1)}</td>
+    </tr>
+  `).join('');
 }
 
 // Render Feature 4: Weekly Driving Heatmap (7 Days x 4 Time Slots)
@@ -498,7 +532,7 @@ function renderTableRows(routes) {
   if (!routes || routes.length === 0) {
     tbody.innerHTML = `
       <tr>
-        <td colspan="7" style="text-align: center; padding: 2.5rem; color: var(--text-muted);">
+        <td colspan="8" style="text-align: center; padding: 2.5rem; color: var(--text-muted);">
           No drive routes found for this range. Click "Settings" to enter your Comma JWT token and click "Sync now" to import your trips.
         </td>
       </tr>
@@ -537,11 +571,15 @@ function renderTableRows(routes) {
 
     return `
       <tr>
-        <td style="font-weight: 500; color: var(--text-primary);">
+        <td style="font-weight: 500; color: var(--text-primary); white-space: nowrap;">
           <div>${dateStr}</div>
           <div style="font-size: 0.68rem; color: var(--text-muted); font-weight: 400;">${timeStr}</div>
         </td>
-        <td class="table-route-name" title="${routeName}">${routeName}</td>
+        <td class="table-route-name" title="${routeName}">${escapeHtml(r.route_name.split('|').pop())}</td>
+        ${r.model_name
+          ? `<td title="${escapeHtml([r.model_name, r.software].filter(Boolean).join('\n'))}">${escapeHtml(shortModelName(r.model_name))}${r.jetlink_share == null ? '' :
+              `<div style="font-size: 0.68rem; color: var(--text-muted);">JetLink drove ${Math.round(r.jetlink_share * 100)}%</div>`}</td>`
+          : '<td class="engagement-unknown" title="Not read from this drive\'s log yet, or comma has no log for it">—</td>'}
         <td class="text-right" style="font-weight: 600; color: var(--text-primary);">${(r.distance || 0).toFixed(1)} mi</td>
         <td class="text-right">${durationMin} min</td>
         ${commaCell}
@@ -555,7 +593,7 @@ function renderTableRows(routes) {
 // Search filter on table
 function filterTable() {
   const query = document.getElementById('table-search').value.toLowerCase();
-  const filtered = allRoutesData.filter(r => r.route_name.toLowerCase().includes(query));
+  const filtered = allRoutesData.filter(r => `${r.route_name} ${r.model_name || ''} ${r.model_name ? shortModelName(r.model_name) : ''}`.toLowerCase().includes(query));
   renderTableRows(filtered);
 }
 

@@ -8,6 +8,7 @@ Endpoints are the ones used by comma's own web app (github.com/commaai/connect):
                                                      -> routes in a time window (ms);
                                                         only lists about the last 3 days
   GET v1/route/{dongle|name}/                        -> one route by name, any age
+  GET v1/route/{dongle|name}/files                   -> signed links to a route's logs
   POST athena.comma.ai/{dongle} listDataDirectory    -> files on the device (online only)
   {route.url}/{segment}/events.json                  -> openpilot state changes
   {route.url}/{segment}/coords.json                  -> per-second GPS samples
@@ -168,6 +169,44 @@ class CommaClient:
         except ValueError:
             return None
         return data if isinstance(data, dict) and data.get("fullname") == fullname else None
+
+    def route_log_urls(self, fullname: str) -> List[str]:
+        """
+        Signed links to a route's uploaded qlogs, in segment order. Empty if
+        comma has none; raises CommaAPIError if it could not be asked this time.
+        """
+        dongle, sep, _ = fullname.partition("|")
+        if not sep or not is_valid_dongle_id(dongle):
+            raise ValueError("Invalid route name")
+        resp = self._request(self._api, f"/v1/route/{quote(fullname, safe='')}/files")
+        if resp.status_code == 404:
+            return []
+        if resp.status_code != 200:
+            raise CommaAPIError(f"Comma API returned HTTP {resp.status_code}")
+        try:
+            qlogs = resp.json().get("qlogs")
+        except (ValueError, AttributeError) as e:
+            raise CommaAPIError("Unexpected files response from Comma API") from e
+        return [u for u in qlogs if isinstance(u, str) and urlsplit(u).scheme == "https"] \
+            if isinstance(qlogs, list) else []
+
+    def log_file(self, url: str) -> Optional[bytes]:
+        """A compressed log, fetched without the token. None if it does not exist."""
+        resp = self._request(self._files, url)
+        if resp.status_code == 404:
+            return None
+        if resp.status_code != 200:
+            raise CommaAPIError(f"Comma's log storage returned HTTP {resp.status_code}")
+        return resp.content
+
+    def public_text(self, url: str) -> Optional[str]:
+        """A public text file, fetched without the token. None if it does not exist."""
+        resp = self._request(self._files, url)
+        if resp.status_code == 404:
+            return None
+        if resp.status_code != 200:
+            raise CommaAPIError(f"HTTP {resp.status_code} from {urlsplit(url).netloc}")
+        return resp.text
 
     def device_route_names(self, dongle_id: str) -> Optional[List[str]]:
         """
