@@ -59,8 +59,8 @@ UNAVAILABLE_KEY = "device_routes_unavailable"
 DEVICE_CHECKED_KEY = "device_checked_at"
 UNAVAILABLE_MAX = 5000
 
-# Raised when drives' models should be read again (Route.model_checked).
-MODEL_VERSION = 2
+# Raised when JetLink drives should be read again (Route.model_checked).
+MODEL_VERSION = 3
 # A drive counts as one model's when that model drove at least this share of it.
 MAIN_MODEL_SHARE = 0.8
 # Logs of a drive upload over hours; after this, go by the ones that made it.
@@ -483,7 +483,8 @@ def _read_models(db: Session, client: CommaClient, pool: ThreadPoolExecutor,
     Returns how many are left for the next sync."""
     query = db.query(Route).filter(
         Route.dongle_id == dongle_id,
-        Route.model_checked.is_(None) | (Route.model_checked < MODEL_VERSION))
+        Route.model_checked.is_(None)
+        | (Route.jetlink_share.is_not(None) & (Route.model_checked < MODEL_VERSION)))
     total = query.count()
     routes = query.order_by(Route.start_time.desc()).limit(MAX_LOOKUPS_PER_SYNC).all()
     progress.routes_total += len(routes)

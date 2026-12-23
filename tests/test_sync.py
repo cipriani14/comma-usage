@@ -524,6 +524,15 @@ def test_jetlink_drive_is_read_again_until_all_logs_are_uploaded(db_session):
     assert r.model_name == "Fairy Tale via JetLink" and r.model_checked == MODEL_VERSION
 
 
+def test_jetlink_drives_measured_by_older_versions_are_read_again(db_session):
+    r = jetlink_sync(db_session, [RUNNING_LOG, RUNNING_LOG])
+    start = r.start_time
+    r.model_name, r.jetlink_share, r.model_checked = "CD210 (Default)", 0.0, 2  # as 1.2.0 stored it
+    db_session.commit()
+    r = jetlink_sync(db_session, [RUNNING_LOG, RUNNING_LOG], start=start)
+    assert (r.model_name, r.jetlink_share) == ("Fairy Tale via JetLink", 1.0)
+
+
 def test_jetlink_index_down_is_retried_and_unlisted_models_are_not_guessed(db_session):
     down = {**JETLINK_PUBLIC, "/index/v1.json": CommaAPIError("down")}
     r = jetlink_sync(db_session, [RUNNING_LOG, RUNNING_LOG], public=down)

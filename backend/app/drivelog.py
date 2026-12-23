@@ -9,7 +9,9 @@ holds the picked model as JSON, and is absent when the default is in use.
 
 With JetLink (BluePilot), a big model on a computer on the USB-C port takes
 over from that model once it is connected, and hands back if the link drops.
-drivingModelData.big says which of the two drove each frame.
+modelDataV2BP.acceleratorState says which of the two drove each frame.
+(drivingModelData.big does too, but BluePilot only fills it in while the
+on-device model is the default, not a picked one.)
 
 Logs are Cap'n Proto messages. Only one struct is needed, so it is read
 directly instead of depending on the full cereal schema. Field positions
@@ -19,6 +21,7 @@ reading old logs:
   InitData: gitCommit = pointer 8, gitBranch = 9, gitRemote = 10, params = 14
   SelfdriveState (tag 128): enabled = bit 16
   DrivingModelData (tag 126): big = bit 128
+  ModelDataV2BP (tag 135, BluePilot): acceleratorState = u16 at byte 0 (2 = running)
   Map:      entries = pointer 0, a list of {key = pointer 0, value = pointer 1}
 """
 import bz2
@@ -36,7 +39,8 @@ JETLINK_PARAM = "JetlinkLink"                          # 0 off, 1 USB, 2 iOS
 JETLINK_SPEC_PARAM = "JetlinkSpec"                     # the big model last built
 BIG_MODEL_PARAM = "ModelManager_ActiveBundleChestnut"  # the big model picked
 JETLINK_INDEX_URL = "https://raw.githubusercontent.com/zoompilot/jetlink-model-index/main/index/v1.json"
-TAG_DRIVING_MODEL, TAG_SELFDRIVE_STATE = 126, 128
+TAG_DRIVING_MODEL, TAG_SELFDRIVE_STATE, TAG_JETLINK = 126, 128, 135
+JETLINK_RUNNING = 2
 MAX_LOG_BYTES = 256 * 1024 * 1024
 # initData is well under 1 MB; anything much larger is not a log we understand.
 MAX_MESSAGE_BYTES = 32 * 1024 * 1024
@@ -125,6 +129,13 @@ class _Message:
         if target is None or bit >= (target[2] - target[1]) * 64:
             return False
         return bool(self.segments[target[0]][target[1] * 8 + bit // 8] >> (bit % 8) & 1)
+
+    def u16(self, seg: int, word: int) -> int:
+        """The first 16 bits of the struct a pointer leads to; 0 if it has none."""
+        target = self.struct(seg, word)
+        if target is None or target[2] == target[1]:
+            return 0
+        return struct.unpack_from("<H", self.segments[target[0]], target[1] * 8)[0]
 
     def data(self, seg: int, word: int) -> bytes:
         target = self._follow(seg, word)
@@ -221,7 +232,7 @@ def _built_model(value: Optional[bytes]) -> Optional[str]:
 
 def read_model_usage(raw: bytes) -> ModelUsage:
     """Which model drove, over one segment's log. A log cut short counts up to the cut."""
-    usage = ModelUsage()
+    usage, flagged = ModelUsage(), ModelUsage()
     try:
         log = memoryview(_open_log(raw).read(MAX_LOG_BYTES))
         pos, engaged = 0, False
@@ -247,10 +258,14 @@ def read_model_usage(raw: bytes) -> ModelUsage:
                 engaged = msg.flag(seg, ptrs, 16)
             elif tag == TAG_DRIVING_MODEL:
                 big = msg.flag(seg, ptrs, 128)
+                flagged.add(ModelUsage(1, int(big), int(engaged), int(engaged and big)))
+            elif tag == TAG_JETLINK:
+                big = msg.u16(seg, ptrs) == JETLINK_RUNNING
                 usage.add(ModelUsage(1, int(big), int(engaged), int(engaged and big)))
     except (struct.error, IndexError, OSError, EOFError, zstandard.ZstdError) as e:
         raise LogFormatError(f"corrupt log ({type(e).__name__})") from e
-    return usage
+    # Forks without JetLink's own message only have the flag.
+    return usage if usage.frames else flagged
 
 
 def read_drive_software(raw: bytes) -> DriveSoftware:
