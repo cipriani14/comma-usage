@@ -7,12 +7,18 @@ device. Every log starts with an `initData` message that includes a copy of
 the device's params at the start of the drive; `ModelManager_ActiveBundle`
 holds the picked model as JSON, and is absent when the default is in use.
 
+With JetLink (BluePilot), a big model on a computer on the USB-C port takes
+over from that model once it is connected, and hands back if the link drops.
+drivingModelData.big says which of the two drove each frame.
+
 Logs are Cap'n Proto messages. Only one struct is needed, so it is read
 directly instead of depending on the full cereal schema. Field positions
 follow from cereal/log.capnp; they never change, since that would break
 reading old logs:
   Event:    union tag = u16 at byte 8 (0 = initData), payload = pointer 0
   InitData: gitCommit = pointer 8, gitBranch = 9, gitRemote = 10, params = 14
+  SelfdriveState (tag 128): enabled = bit 16
+  DrivingModelData (tag 126): big = bit 128
   Map:      entries = pointer 0, a list of {key = pointer 0, value = pointer 1}
 """
 import bz2
@@ -26,6 +32,12 @@ from typing import Dict, List, Optional, Tuple
 import zstandard
 
 ACTIVE_MODEL_PARAM = "ModelManager_ActiveBundle"
+JETLINK_PARAM = "JetlinkLink"                          # 0 off, 1 USB, 2 iOS
+JETLINK_SPEC_PARAM = "JetlinkSpec"                     # the big model last built
+BIG_MODEL_PARAM = "ModelManager_ActiveBundleChestnut"  # the big model picked
+JETLINK_INDEX_URL = "https://raw.githubusercontent.com/zoompilot/jetlink-model-index/main/index/v1.json"
+TAG_DRIVING_MODEL, TAG_SELFDRIVE_STATE = 126, 128
+MAX_LOG_BYTES = 256 * 1024 * 1024
 # initData is well under 1 MB; anything much larger is not a log we understand.
 MAX_MESSAGE_BYTES = 32 * 1024 * 1024
 MAX_SEGMENTS = 512
@@ -42,6 +54,31 @@ class DriveSoftware:
     commit: str
     remote: str
     model: Optional[str]  # None: no model picked, the software's default is used
+    jetlink: bool = False
+    big_model: Optional[str] = None      # the big model picked for JetLink
+    big_model_sha: Optional[str] = None  # the big model JetLink had built, which is what runs
+
+
+@dataclass
+class ModelUsage:
+    """Model samples (2 per second), and how many of them the big model drove."""
+    frames: int = 0
+    big_frames: int = 0
+    engaged_frames: int = 0
+    engaged_big_frames: int = 0
+
+    def add(self, other: "ModelUsage"):
+        self.frames += other.frames
+        self.big_frames += other.big_frames
+        self.engaged_frames += other.engaged_frames
+        self.engaged_big_frames += other.engaged_big_frames
+
+    @property
+    def big_share(self) -> Optional[float]:
+        """Share driven by the big model while engaged (of the whole drive if never engaged)."""
+        if self.engaged_frames:
+            return self.engaged_big_frames / self.engaged_frames
+        return self.big_frames / self.frames if self.frames else None
 
 
 class _Message:
@@ -81,6 +118,13 @@ class _Message:
         if ptr & 3 != 0:
             raise LogFormatError("expected a struct")
         return seg, start, start + ((ptr >> 32) & 0xFFFF), ptr >> 48
+
+    def flag(self, seg: int, word: int, bit: int) -> bool:
+        """A Bool of the struct a pointer leads to; False if the struct is older than the field."""
+        target = self.struct(seg, word)
+        if target is None or bit >= (target[2] - target[1]) * 64:
+            return False
+        return bool(self.segments[target[0]][target[1] * 8 + bit // 8] >> (bit % 8) & 1)
 
     def data(self, seg: int, word: int) -> bytes:
         target = self._follow(seg, word)
@@ -164,6 +208,51 @@ def _picked_model(value: Optional[bytes]) -> Optional[str]:
     return None
 
 
+def _built_model(value: Optional[bytes]) -> Optional[str]:
+    try:
+        spec = json.loads(value) if value else None
+    except ValueError:
+        return None
+    if not isinstance(spec, dict) or spec.get("ready") is not True:
+        return None
+    sha = spec.get("sha256")
+    return sha if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha) else None
+
+
+def read_model_usage(raw: bytes) -> ModelUsage:
+    """Which model drove, over one segment's log. A log cut short counts up to the cut."""
+    usage = ModelUsage()
+    try:
+        log = memoryview(_open_log(raw).read(MAX_LOG_BYTES))
+        pos, engaged = 0, False
+        while pos + 8 <= len(log):
+            count = struct.unpack_from("<I", log, pos)[0] + 1
+            if count > MAX_SEGMENTS:
+                raise LogFormatError("too many segments")
+            sizes = struct.unpack_from(f"<{count}I", log, pos + 4)
+            pos += 4 * (count + 1 + (count + 1) % 2)
+            segments = []
+            for size in sizes:
+                segments.append(log[pos:pos + 8 * size])
+                pos += 8 * size
+            if pos > len(log):
+                break
+            msg = _Message(segments)
+            event = msg.struct(0, 0)
+            if event is None or event[3] < 1:
+                continue
+            seg, data, ptrs, _ = event
+            tag = struct.unpack_from("<H", segments[seg], data * 8 + 8)[0]
+            if tag == TAG_SELFDRIVE_STATE:
+                engaged = msg.flag(seg, ptrs, 16)
+            elif tag == TAG_DRIVING_MODEL:
+                big = msg.flag(seg, ptrs, 128)
+                usage.add(ModelUsage(1, int(big), int(engaged), int(engaged and big)))
+    except (struct.error, IndexError, OSError, EOFError, zstandard.ZstdError) as e:
+        raise LogFormatError(f"corrupt log ({type(e).__name__})") from e
+    return usage
+
+
 def read_drive_software(raw: bytes) -> DriveSoftware:
     """Parse a compressed qlog/rlog. Raises LogFormatError if it can't be read."""
     try:
@@ -184,6 +273,9 @@ def read_drive_software(raw: bytes) -> DriveSoftware:
             branch=msg.text(seg, ptrs + 9),
             remote=msg.text(seg, ptrs + 10),
             model=_picked_model(params.get(ACTIVE_MODEL_PARAM)),
+            jetlink=params.get(JETLINK_PARAM, b"").strip() not in (b"", b"0"),
+            big_model=_picked_model(params.get(BIG_MODEL_PARAM)),
+            big_model_sha=_built_model(params.get(JETLINK_SPEC_PARAM)),
         )
     except (struct.error, IndexError, OSError, EOFError, zstandard.ZstdError) as e:
         raise LogFormatError(f"corrupt log ({type(e).__name__})") from e
@@ -219,3 +311,16 @@ def parse_default_model(source: str) -> Optional[str]:
         return None
     name = match[1].removesuffix("(Default)").strip()
     return f"{name[:MAX_MODEL_NAME]} (Default)" if name else None
+
+
+def parse_jetlink_index(source: str) -> Dict[str, str]:
+    """JetLink's public model index as {ONNX sha256: model name}."""
+    try:
+        models = json.loads(source).get("models")
+    except (ValueError, AttributeError):
+        return {}
+    names = {}
+    for m in models if isinstance(models, list) else []:
+        if isinstance(m, dict) and isinstance(m.get("oid"), str) and isinstance(m.get("name"), str):
+            names.setdefault(m["oid"], m["name"][:MAX_MODEL_NAME])
+    return names

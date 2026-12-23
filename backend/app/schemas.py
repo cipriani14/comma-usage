@@ -31,6 +31,7 @@ class RouteBase(BaseModel):
     engagement_source: str = "none"
     model_name: Optional[str] = None
     software: Optional[str] = None
+    jetlink_share: Optional[float] = None
 
 class RouteOut(RouteBase):
     id: int

@@ -563,7 +563,8 @@ function renderTableRows(routes) {
         </td>
         <td class="table-route-name" title="${routeName}">${routeName}</td>
         ${r.model_name
-          ? `<td title="${escapeHtml(r.software || '')}">${escapeHtml(r.model_name)}</td>`
+          ? `<td title="${escapeHtml(r.software || '')}">${escapeHtml(r.model_name)}${r.jetlink_share == null ? '' :
+              `<div style="font-size: 0.68rem; color: var(--text-muted);">JetLink drove ${Math.round(r.jetlink_share * 100)}%</div>`}</td>`
           : '<td class="engagement-unknown" title="Not read from this drive\'s log yet, or comma has no log for it">—</td>'}
         <td class="text-right" style="font-weight: 600; color: var(--text-primary);">${(r.distance || 0).toFixed(1)} mi</td>
         <td class="text-right">${durationMin} min</td>

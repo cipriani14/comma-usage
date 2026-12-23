@@ -50,6 +50,7 @@ _MIGRATIONS = [
     ("routes", "model_name", "VARCHAR"),
     ("routes", "software", "VARCHAR"),
     ("routes", "model_checked", "INTEGER"),
+    ("routes", "jetlink_share", "FLOAT"),
 ]
 
 

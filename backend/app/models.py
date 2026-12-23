@@ -33,7 +33,8 @@ class Route(Base):
     # From the drive's log (see backend/app/drivelog.py).
     model_name = Column(String, nullable=True)      # driving model; NULL means unknown
     software = Column(String, nullable=True)        # branch and short commit
-    model_checked = Column(Integer, nullable=True)  # 1 once settled; NULL is tried on the next sync
+    jetlink_share = Column(Float, nullable=True)    # 0-1 driven by JetLink's big model; NULL with JetLink off
+    model_checked = Column(Integer, nullable=True)  # sync.MODEL_VERSION once settled; else tried on the next sync
 
     created_at = Column(DateTime, default=utcnow_naive)
     updated_at = Column(DateTime, default=utcnow_naive, onupdate=utcnow_naive)

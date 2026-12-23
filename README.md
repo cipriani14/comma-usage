@@ -41,8 +41,12 @@ exact name, and names contain a random part, so they can't be guessed. So:
   model picked on the device (sunnypilot and forks such as BluePilot). When none
   was picked, the default model's name is looked up in the software's public
   GitHub repository, from the exact commit the drive ran. Drives whose log comma
-  doesn't have show "—". Big models running on external hardware (chestnut,
-  JetLink) are not detected: those drives show the on-device model.
+  doesn't have show "—".
+- With JetLink on (BluePilot), the log also says which model drove each moment.
+  A drive counts as the big model's when it drove at least 80% of the engaged
+  time, as the on-device model's when that did, and as "Mixed" otherwise. The
+  big model is named from JetLink's public model index. Big models on a
+  chestnut are not detected: those drives show the on-device model.
 - "All time" shows comma's lifetime drive and mile totals, which include
   drives the device deleted before this app stored them. Engagement figures
   only cover stored drives.

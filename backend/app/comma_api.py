@@ -170,26 +170,28 @@ class CommaClient:
             return None
         return data if isinstance(data, dict) and data.get("fullname") == fullname else None
 
-    def route_log(self, fullname: str) -> Optional[bytes]:
+    def route_log_urls(self, fullname: str) -> List[str]:
         """
-        The first uploaded qlog of a route, compressed. None if comma has none;
-        raises CommaAPIError if it could not be fetched this time.
+        Signed links to a route's uploaded qlogs, in segment order. Empty if
+        comma has none; raises CommaAPIError if it could not be asked this time.
         """
         dongle, sep, _ = fullname.partition("|")
         if not sep or not is_valid_dongle_id(dongle):
             raise ValueError("Invalid route name")
         resp = self._request(self._api, f"/v1/route/{quote(fullname, safe='')}/files")
         if resp.status_code == 404:
-            return None
+            return []
         if resp.status_code != 200:
             raise CommaAPIError(f"Comma API returned HTTP {resp.status_code}")
         try:
             qlogs = resp.json().get("qlogs")
         except (ValueError, AttributeError) as e:
             raise CommaAPIError("Unexpected files response from Comma API") from e
-        url = qlogs[0] if isinstance(qlogs, list) and qlogs else None
-        if not isinstance(url, str) or urlsplit(url).scheme != "https":
-            return None
+        return [u for u in qlogs if isinstance(u, str) and urlsplit(u).scheme == "https"] \
+            if isinstance(qlogs, list) else []
+
+    def log_file(self, url: str) -> Optional[bytes]:
+        """A compressed log, fetched without the token. None if it does not exist."""
         resp = self._request(self._files, url)
         if resp.status_code == 404:
             return None
