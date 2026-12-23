@@ -3,6 +3,19 @@
 Self-hosted dashboard for comma / openpilot drive metrics. It syncs routes from
 the Comma Connect API daily into a local SQLite database.
 
+![Dashboard overview: totals, engagement by trip type, and a comparison of driving models](docs/screenshots/overview.webp)
+
+<details>
+<summary>More screenshots</summary>
+
+![Weekly heatmap, engagement per trip, and miles over time](docs/screenshots/charts.webp)
+
+![Drives table with the driving model used on each drive](docs/screenshots/drives.webp)
+
+</details>
+
+_Screenshots use made-up data._
+
 ## Running on Unraid (Docker Compose)
 
 1. Copy `.env.example` to `.env` and set at least `APP_PASSWORD`.
