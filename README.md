@@ -58,6 +58,10 @@ exact name, and names contain a random part, so they can't be guessed. So:
 - With JetLink on (BluePilot), the log also says which model drove each moment.
   A drive counts as the big model's when it drove at least 80% of the engaged
   time, as the on-device model's when that did, and as "Mixed" otherwise. The
+  miles and disengagements of such a drive are divided over the two models: a
+  disengagement belongs to the model that was driving just before it. The log
+  can't say why you disengaged, but it does show when JetLink was waiting to
+  take over, which it only does at a stop or a disengagement. The
   big model is named from JetLink's public model index. Big models on a
   chestnut are not detected: those drives show the on-device model.
 - "All time" shows comma's lifetime drive and mile totals, which include

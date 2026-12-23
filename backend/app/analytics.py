@@ -165,26 +165,44 @@ def build_categories(routes: List[Route]) -> dict:
     return out
 
 
+def _model_parts(r: Route) -> List[tuple]:
+    """(model, share of miles, share of engaged miles, disengagements) for each
+    model that drove. JetLink drives are divided over their two models."""
+    count = r.disengagement_count or 0
+    if r.jetlink_miles_share is None or not r.small_model:
+        return [(r.model_name, 1.0, 1.0, count)]
+    if not r.big_model:
+        return [(r.small_model, 1.0, 1.0, count)]
+    big, engaged = r.jetlink_miles_share, r.jetlink_engaged_share or 0.0
+    parts = [(r.big_model, big, engaged, r.jetlink_disengagements or 0),
+             (r.small_model, 1.0 - big, 1.0 - engaged, r.small_disengagements or 0)]
+    return [p for p in parts if p[1] > 0 or p[3] > 0]
+
+
 def build_model_stats(routes: List[Route]) -> List[ModelStats]:
-    """Per driving model, most driven first; drives without a known model last."""
+    """Per driving model, most driven first; drives without a known model last.
+    A drive that used two models counts as a drive of both."""
     groups = {}
     for r in routes:
-        groups.setdefault(r.model_name, []).append(r)
+        for name, *part in _model_parts(r):
+            groups.setdefault(name, []).append((r, *part))
     out = []
-    for name, drives in groups.items():
-        measured = [r for r in drives if _measured(r)]
-        m_miles = sum(r.distance or 0.0 for r in measured)
+    for name, parts in groups.items():
+        measured = [p for p in parts if _measured(p[0])]
+        m_miles = sum((r.distance or 0.0) * share for r, share, _, _ in measured)
+        disengagements = sum(count for _, _, _, count in measured)
         has_data = m_miles > 0
         out.append(ModelStats(
             name=name,
-            drives=len(drives),
-            total_miles=round(sum(r.distance or 0.0 for r in drives), 1),
+            drives=len(parts),
+            total_miles=round(sum((r.distance or 0.0) * share for r, share, _, _ in parts), 1),
             measured_drives=len(measured),
             measured_miles=round(m_miles, 1),
-            engagement_percentage=round(
-                sum(r.engaged_miles or 0.0 for r in measured) / m_miles * 100.0, 1) if has_data else None,
-            disengagements_per_100_miles=round(
-                sum(r.disengagement_count or 0 for r in measured) / m_miles * 100.0, 1) if has_data else None,
+            engagement_percentage=round(min(100.0, sum(
+                (r.engaged_miles or 0.0) * engaged for r, _, engaged, _ in measured) / m_miles * 100.0), 1)
+            if has_data else None,
+            disengagements=disengagements if has_data else None,
+            disengagements_per_100_miles=round(disengagements / m_miles * 100.0, 1) if has_data else None,
         ))
     return sorted(out, key=lambda m: (m.name is None, -m.total_miles))
 

@@ -34,6 +34,15 @@ class Route(Base):
     model_name = Column(String, nullable=True)      # driving model; NULL means unknown
     software = Column(String, nullable=True)        # branch and short commit
     jetlink_share = Column(Float, nullable=True)    # 0-1 driven by JetLink's big model; NULL with JetLink off
+    # The two models of a JetLink drive, and how they split it. Shares are 0-1 of
+    # the drive's (engaged) miles while JetLink's model was in charge; NULL if unknown.
+    small_model = Column(String, nullable=True)
+    big_model = Column(String, nullable=True)
+    jetlink_miles_share = Column(Float, nullable=True)
+    jetlink_engaged_share = Column(Float, nullable=True)
+    jetlink_disengagements = Column(Integer, nullable=True)
+    small_disengagements = Column(Integer, nullable=True)
+    waiting_disengagements = Column(Integer, nullable=True)  # of small_*: JetLink was waiting to take over
     model_checked = Column(Integer, nullable=True)  # sync.MODEL_VERSION once settled; else tried on the next sync
 
     created_at = Column(DateTime, default=utcnow_naive)
