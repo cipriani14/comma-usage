@@ -48,6 +48,11 @@ def test_model_usage_follows_the_model_that_drove():
     assert not read_drive_software(DEFAULT).jetlink
 
 
+def test_model_usage_with_only_the_big_flag():
+    usage = read_model_usage((FIXTURES / "big_flag_only.qlog.zst").read_bytes())
+    assert (usage.frames, usage.big_frames, usage.engaged_frames, usage.engaged_big_frames) == (120, 50, 80, 50)
+
+
 def test_damaged_logs_never_crash_usage():
     raw = zstandard.ZstdDecompressor().decompressobj().decompress(
         (FIXTURES / "bluepilot_jetlink_joining.qlog.zst").read_bytes())

@@ -29,7 +29,7 @@ from backend.app.analytics import get_analytics
 from backend.app.security import security_middleware, auth_enabled
 from backend.app.timeutil import utcnow_naive
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("comma_app")
