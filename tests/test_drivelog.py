@@ -13,10 +13,11 @@ from backend.app import comma_api
 from backend.app.comma_api import CommaAPIError, CommaClient
 from backend.app.drivelog import (
     DriveSoftware, LogFormatError, default_model_urls, parse_default_model, parse_jetlink_index,
-    read_drive_software, read_model_usage,
+    read_drive_software, ModelUsage,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
+SPLIT = [(FIXTURES / f"bluepilot_jetlink_split_{i}.qlog.zst").read_bytes() for i in range(2)]
 PICKED = (FIXTURES / "bluepilot_picked_model.qlog.zst").read_bytes()
 DEFAULT = (FIXTURES / "bluepilot_default_model.qlog.zst").read_bytes()
 COMMIT = "e2032cfdf902074cbc94c51399eb26d74d1247ca"
@@ -38,6 +39,14 @@ def test_reads_bz2_logs():
     assert read_drive_software(bz2.compress(raw)).model == "Test Model (November 05, 2026)"
 
 
+def read_model_usage(*logs):
+    usage = ModelUsage()
+    for log in logs:
+        usage.add_log(log) if log else usage.skip_log()
+    usage.finish()
+    return usage
+
+
 def test_model_usage_follows_the_model_that_drove():
     joining = (FIXTURES / "bluepilot_jetlink_joining.qlog.zst").read_bytes()
     usage = read_model_usage(joining)
@@ -51,6 +60,28 @@ def test_model_usage_follows_the_model_that_drove():
 def test_model_usage_with_only_the_big_flag():
     usage = read_model_usage((FIXTURES / "big_flag_only.qlog.zst").read_bytes())
     assert (usage.frames, usage.big_frames, usage.engaged_frames, usage.engaged_big_frames) == (120, 50, 80, 50)
+
+
+def test_disengagements_and_distance_belong_to_the_model_that_drove():
+    # Engaged on the small model with JetLink ready (30 s at 20 m/s), JetLink takes
+    # over at the disengagement, is disengaged twice (once right between two
+    # segments), then its link drops and the small model drives until parking.
+    usage = read_model_usage(*SPLIT)
+    assert (usage.big.disengagements, usage.small.disengagements, usage.waiting_disengagements) == (2, 1, 1)
+    assert usage.big.engaged_distance == pytest.approx(80 * 30, rel=0.02)
+    assert usage.big.distance == pytest.approx(80 * 30 + 140 * 10, rel=0.02)
+    assert usage.small.engaged_distance == pytest.approx(30 * 20 + 20 * 15, rel=0.03)
+
+
+def test_a_missing_segment_never_invents_a_disengagement():
+    usage = read_model_usage(SPLIT[0], None, SPLIT[1])
+    assert (usage.big.disengagements, usage.small.disengagements) == (1, 1)
+
+
+def test_only_parking_at_the_end_is_not_a_disengagement():
+    # Ends engaged, so the earlier disengagement was no parking.
+    usage = read_model_usage(SPLIT[0])
+    assert (usage.big.disengagements, usage.small.disengagements) == (1, 1)
 
 
 def test_damaged_logs_never_crash_usage():

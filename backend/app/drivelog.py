@@ -13,15 +13,17 @@ modelDataV2BP.acceleratorState says which of the two drove each frame.
 (drivingModelData.big does too, but BluePilot only fills it in while the
 on-device model is the default, not a picked one.)
 
-Logs are Cap'n Proto messages. Only one struct is needed, so it is read
+Logs are Cap'n Proto messages. Only a few fields are needed, so they are read
 directly instead of depending on the full cereal schema. Field positions
 follow from cereal/log.capnp; they never change, since that would break
 reading old logs:
-  Event:    union tag = u16 at byte 8 (0 = initData), payload = pointer 0
+  Event:    logMonoTime = u64 at byte 0, union tag = u16 at byte 8 (0 = initData), payload = pointer 0
   InitData: gitCommit = pointer 8, gitBranch = 9, gitRemote = 10, params = 14
   SelfdriveState (tag 128): enabled = bit 16
   DrivingModelData (tag 126): big = bit 128
-  ModelDataV2BP (tag 135, BluePilot): acceleratorState = u16 at byte 0 (2 = running)
+  ModelDataV2BP (tag 135, BluePilot): acceleratorState = u16 at byte 0 (2 = running,
+    5 = ready: waiting for a stop or a disengagement to take over)
+  CarState (tag 21): vEgo = f32 at byte 0, in m/s
   Map:      entries = pointer 0, a list of {key = pointer 0, value = pointer 1}
 """
 import bz2
@@ -30,17 +32,19 @@ import json
 import re
 import struct
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import zstandard
+
+from backend.app.metrics import PARKING_GRACE_MS
 
 ACTIVE_MODEL_PARAM = "ModelManager_ActiveBundle"
 JETLINK_PARAM = "JetlinkLink"                          # 0 off, 1 USB, 2 iOS
 JETLINK_SPEC_PARAM = "JetlinkSpec"                     # the big model last built
 BIG_MODEL_PARAM = "ModelManager_ActiveBundleChestnut"  # the big model picked
 JETLINK_INDEX_URL = "https://raw.githubusercontent.com/zoompilot/jetlink-model-index/main/index/v1.json"
-TAG_DRIVING_MODEL, TAG_SELFDRIVE_STATE, TAG_JETLINK = 126, 128, 135
-JETLINK_RUNNING = 2
+TAG_CAR_STATE, TAG_DRIVING_MODEL, TAG_SELFDRIVE_STATE, TAG_JETLINK = 21, 126, 128, 135
+JETLINK_RUNNING, JETLINK_READY = 2, 5
 MAX_LOG_BYTES = 256 * 1024 * 1024
 # initData is well under 1 MB; anything much larger is not a log we understand.
 MAX_MESSAGE_BYTES = 32 * 1024 * 1024
@@ -64,18 +68,80 @@ class DriveSoftware:
 
 
 @dataclass
-class ModelUsage:
-    """Model samples (2 per second), and how many of them the big model drove."""
-    frames: int = 0
-    big_frames: int = 0
-    engaged_frames: int = 0
-    engaged_big_frames: int = 0
+class ModelTotals:
+    """What one of the two models did while it was the one in charge."""
+    distance: float = 0.0          # metres, openpilot engaged or not
+    engaged_distance: float = 0.0  # metres
+    disengagements: int = 0
 
-    def add(self, other: "ModelUsage"):
-        self.frames += other.frames
-        self.big_frames += other.big_frames
-        self.engaged_frames += other.engaged_frames
-        self.engaged_big_frames += other.engaged_big_frames
+
+class ModelUsage:
+    """
+    Which model drove, added up over a drive's logs, which must come in order.
+
+    A disengagement belongs to the model that was driving just before it. The
+    same rules as in metrics.py apply, so the counts add up to the drive's.
+    """
+
+    def __init__(self):
+        # Model samples (2 per second), and how many of them the big model drove.
+        self.frames = self.big_frames = 0
+        self.engaged_frames = self.engaged_big_frames = 0
+        self.big, self.small = ModelTotals(), ModelTotals()
+        # Small-model disengagements while JetLink waited for one to take over.
+        self.waiting_disengagements = 0
+        self._engaged: Optional[bool] = None  # None: not known (yet)
+        self._state = 0                       # acceleratorState
+        self._moved_at: Optional[int] = None
+        self._end = 0
+        self._last: Optional[Tuple[int, bool, bool]] = None  # last disengagement: time, big, waiting
+
+    def add_log(self, raw: bytes):
+        """Add the next segment. Raises LogFormatError, adding nothing, if it can't be read."""
+        samples = _read_samples(raw)
+        # Forks without JetLink's own message only have the flag.
+        source = TAG_JETLINK if any(tag == TAG_JETLINK for _, tag, _ in samples) else TAG_DRIVING_MODEL
+        for time, tag, value in samples:
+            self._end = max(self._end, time)
+            if tag == TAG_SELFDRIVE_STATE:
+                self._set_engaged(time, value)
+            elif tag == TAG_CAR_STATE:
+                self._move(time, value)
+            elif tag == source:
+                self._state = value if tag == TAG_JETLINK else JETLINK_RUNNING if value else 0
+                big, engaged = self._state == JETLINK_RUNNING, bool(self._engaged)
+                self.frames += 1
+                self.big_frames += big
+                self.engaged_frames += engaged
+                self.engaged_big_frames += engaged and big
+
+    def skip_log(self):
+        """A segment is missing: what happened in it is unknown."""
+        self._engaged = self._moved_at = None
+
+    def finish(self):
+        """After the last log: turning openpilot off to park is not a disengagement."""
+        if self._last and not self._engaged and self._end - self._last[0] <= PARKING_GRACE_MS * 1_000_000:
+            self._count(-1, *self._last[1:])
+        self._last = None
+
+    def _count(self, n: int, big: bool, waiting: bool):
+        (self.big if big else self.small).disengagements += n
+        self.waiting_disengagements += n if waiting else 0
+
+    def _set_engaged(self, time: int, engaged: bool):
+        if self._engaged and not engaged:
+            self._last = (time, self._state == JETLINK_RUNNING, self._state == JETLINK_READY)
+            self._count(1, *self._last[1:])
+        self._engaged = engaged
+
+    def _move(self, time: int, speed: float):
+        if self._moved_at is not None and 0 < time - self._moved_at < 5e9 and 0 < speed < 150:
+            metres = speed * (time - self._moved_at) / 1e9
+            totals = self.big if self._state == JETLINK_RUNNING else self.small
+            totals.distance += metres
+            totals.engaged_distance += metres if self._engaged else 0.0
+        self._moved_at = time
 
     @property
     def big_share(self) -> Optional[float]:
@@ -130,12 +196,12 @@ class _Message:
             return False
         return bool(self.segments[target[0]][target[1] * 8 + bit // 8] >> (bit % 8) & 1)
 
-    def u16(self, seg: int, word: int) -> int:
-        """The first 16 bits of the struct a pointer leads to; 0 if it has none."""
+    def first(self, seg: int, word: int, fmt: str) -> Any:
+        """The value at the start of the struct a pointer leads to; 0 if it has none."""
         target = self.struct(seg, word)
         if target is None or target[2] == target[1]:
             return 0
-        return struct.unpack_from("<H", self.segments[target[0]], target[1] * 8)[0]
+        return struct.unpack_from(fmt, self.segments[target[0]], target[1] * 8)[0]
 
     def data(self, seg: int, word: int) -> bytes:
         target = self._follow(seg, word)
@@ -230,12 +296,13 @@ def _built_model(value: Optional[bytes]) -> Optional[str]:
     return sha if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha) else None
 
 
-def read_model_usage(raw: bytes) -> ModelUsage:
-    """Which model drove, over one segment's log. A log cut short counts up to the cut."""
-    usage, flagged = ModelUsage(), ModelUsage()
+def _read_samples(raw: bytes) -> List[Tuple[int, int, Any]]:
+    """(time in ns, message tag, value) of the messages ModelUsage needs, from
+    one segment's log. A log cut short counts up to the cut."""
+    samples: List[Tuple[int, int, Any]] = []
     try:
         log = memoryview(_open_log(raw).read(MAX_LOG_BYTES))
-        pos, engaged = 0, False
+        pos = 0
         while pos + 8 <= len(log):
             count = struct.unpack_from("<I", log, pos)[0] + 1
             if count > MAX_SEGMENTS:
@@ -253,19 +320,18 @@ def read_model_usage(raw: bytes) -> ModelUsage:
             if event is None or event[3] < 1:
                 continue
             seg, data, ptrs, _ = event
-            tag = struct.unpack_from("<H", segments[seg], data * 8 + 8)[0]
+            time, tag = struct.unpack_from("<QH", segments[seg], data * 8)
             if tag == TAG_SELFDRIVE_STATE:
-                engaged = msg.flag(seg, ptrs, 16)
+                samples.append((time, tag, msg.flag(seg, ptrs, 16)))
+            elif tag == TAG_CAR_STATE:
+                samples.append((time, tag, msg.first(seg, ptrs, "<f")))
             elif tag == TAG_DRIVING_MODEL:
-                big = msg.flag(seg, ptrs, 128)
-                flagged.add(ModelUsage(1, int(big), int(engaged), int(engaged and big)))
+                samples.append((time, tag, msg.flag(seg, ptrs, 128)))
             elif tag == TAG_JETLINK:
-                big = msg.u16(seg, ptrs) == JETLINK_RUNNING
-                usage.add(ModelUsage(1, int(big), int(engaged), int(engaged and big)))
+                samples.append((time, tag, msg.first(seg, ptrs, "<H")))
     except (struct.error, IndexError, OSError, EOFError, zstandard.ZstdError) as e:
         raise LogFormatError(f"corrupt log ({type(e).__name__})") from e
-    # Forks without JetLink's own message only have the flag.
-    return usage if usage.frames else flagged
+    return samples
 
 
 def read_drive_software(raw: bytes) -> DriveSoftware:

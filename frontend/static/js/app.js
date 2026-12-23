@@ -291,6 +291,17 @@ function shortModelName(name) {
     : short.replace(/ via JetLink$/, ' · JetLink');
 }
 
+// Which model was driving at each disengagement, for drives with JetLink on
+function disengagementSplit(r) {
+  const big = Number(r.jetlink_disengagements) || 0;
+  const small = Number(r.small_disengagements) || 0;
+  const waiting = Number(r.waiting_disengagements) || 0;
+  if (r.jetlink_disengagements == null || !(big + small)) return '';
+  const line = text => `<div style="font-size: 0.68rem; color: var(--text-muted); white-space: nowrap;">${text}</div>`;
+  return line(`${big} JetLink · ${small} on-device`) +
+    (waiting ? line(`${waiting} with JetLink waiting to take over`) : '');
+}
+
 // Render the driving model comparison
 function renderModels(models) {
   const card = document.getElementById('models-card');
@@ -308,6 +319,7 @@ function renderModels(models) {
       <td class="text-right">${m.drives}</td>
       <td class="text-right">${fmtMiles(m.total_miles)}</td>
       <td class="text-right">${m.engagement_percentage == null ? '—' : `${m.engagement_percentage.toFixed(1)}%`}</td>
+      <td class="text-right">${m.disengagements == null ? '—' : Number(m.disengagements)}</td>
       <td class="text-right">${m.disengagements_per_100_miles == null ? '—' : m.disengagements_per_100_miles.toFixed(1)}</td>
     </tr>
   `).join('');
@@ -556,7 +568,7 @@ function renderTableRows(routes) {
         ? 'background: rgba(245, 158, 11, 0.12); color: #F59E0B; border: 1px solid rgba(245, 158, 11, 0.2);'
         : 'background: rgba(16, 185, 129, 0.12); color: #10B981; border: 1px solid rgba(16, 185, 129, 0.2);';
       commaCell = `<td class="text-right" style="color: #10B981; font-weight: 600;">${r.engaged_miles.toFixed(1)} mi</td>`;
-      disCell = `<td class="text-right">${Number(r.disengagement_count) || 0}</td>`;
+      disCell = `<td class="text-right">${Number(r.disengagement_count) || 0}${disengagementSplit(r)}</td>`;
       engCell = `<td class="text-right"><span style="display: inline-block; padding: 0.2rem 0.5rem; border-radius: 6px; font-size: 0.72rem; font-weight: 600; ${style}">${engPct.toFixed(1)}%</span></td>`;
     } else {
       const why = r.engagement_source === 'estimated'

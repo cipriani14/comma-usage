@@ -32,6 +32,11 @@ class RouteBase(BaseModel):
     model_name: Optional[str] = None
     software: Optional[str] = None
     jetlink_share: Optional[float] = None
+    # Disengagements while JetLink's model / the on-device one drove. waiting_* are
+    # those of the on-device model while JetLink was waiting to take over.
+    jetlink_disengagements: Optional[int] = None
+    small_disengagements: Optional[int] = None
+    waiting_disengagements: Optional[int] = None
 
 class RouteOut(RouteBase):
     id: int
@@ -54,6 +59,7 @@ class ModelStats(BaseModel):
     measured_drives: int
     measured_miles: float
     engagement_percentage: Optional[float] = None
+    disengagements: Optional[int] = None
     disengagements_per_100_miles: Optional[float] = None
 
 class AchievementBadge(BaseModel):

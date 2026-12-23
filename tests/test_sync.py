@@ -517,6 +517,15 @@ def test_jetlink_drive_with_both_models_is_mixed(db_session):
     assert r.jetlink_share == pytest.approx(50 / 80)
 
 
+def test_jetlink_drive_is_split_over_its_models(db_session):
+    logs = [(FIXTURES / f"bluepilot_jetlink_split_{i}.qlog.zst").read_bytes() for i in range(2)]
+    r = jetlink_sync(db_session, logs)
+    assert (r.big_model, r.small_model) == ("Fairy Tale via JetLink", "CD210 (Default)")
+    assert (r.jetlink_disengagements, r.small_disengagements, r.waiting_disengagements) == (2, 1, 1)
+    assert r.jetlink_engaged_share == pytest.approx(2400 / 3300, abs=0.01)
+    assert 0 < r.jetlink_miles_share < 1
+
+
 def test_jetlink_drive_is_read_again_until_all_logs_are_uploaded(db_session):
     r = jetlink_sync(db_session, [JOINING_LOG])
     assert r.model_name.startswith("Mixed") and r.model_checked is None

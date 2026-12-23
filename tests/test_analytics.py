@@ -147,3 +147,21 @@ def test_model_stats_group_by_model_with_unknown_last():
     assert (b.drives, b.total_miles, b.measured_miles) == (3, 200.0, 100.0)
     assert (b.engagement_percentage, b.disengagements_per_100_miles) == (90.0, 3.0)
     assert stats[2].engagement_percentage is None
+
+
+def test_model_stats_split_jetlink_drives_over_both_models():
+    from backend.app.analytics import build_model_stats
+    split = Route(model_name="Mixed: Big + Small", small_model="Small", big_model="Big", distance=20.0,
+                  engaged_miles=16.0, disengagement_count=10, engagement_source="events",
+                  jetlink_miles_share=0.6, jetlink_engaged_share=0.75,
+                  jetlink_disengagements=9, small_disengagements=1)
+    plain = Route(model_name="Small", distance=12.0, engaged_miles=6.0, disengagement_count=1,
+                  engagement_source="events")
+    # JetLink was on but never drove.
+    unused = Route(model_name="Small", small_model="Small", distance=0.0, engaged_miles=0.0, jetlink_miles_share=0.0,
+                   jetlink_disengagements=0, small_disengagements=0, disengagement_count=0, engagement_source="events")
+    small, big = build_model_stats([split, plain, unused])
+    assert (small.name, small.drives, small.total_miles, small.disengagements) == ("Small", 3, 20.0, 2)
+    assert (big.name, big.drives, big.total_miles, big.disengagements) == ("Big", 1, 12.0, 9)
+    assert (big.engagement_percentage, big.disengagements_per_100_miles) == (100.0, 75.0)
+    assert small.engagement_percentage == 50.0

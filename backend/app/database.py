@@ -51,6 +51,13 @@ _MIGRATIONS = [
     ("routes", "software", "VARCHAR"),
     ("routes", "model_checked", "INTEGER"),
     ("routes", "jetlink_share", "FLOAT"),
+    ("routes", "small_model", "VARCHAR"),
+    ("routes", "big_model", "VARCHAR"),
+    ("routes", "jetlink_miles_share", "FLOAT"),
+    ("routes", "jetlink_engaged_share", "FLOAT"),
+    ("routes", "jetlink_disengagements", "INTEGER"),
+    ("routes", "small_disengagements", "INTEGER"),
+    ("routes", "waiting_disengagements", "INTEGER"),
 ]
 
 

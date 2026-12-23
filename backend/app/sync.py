@@ -32,7 +32,7 @@ from sqlalchemy.orm import Session
 from backend.app.comma_api import CommaAPIError, CommaAuthError, CommaClient, jwt_expiry
 from backend.app.drivelog import (
     JETLINK_INDEX_URL, DriveSoftware, LogFormatError, ModelUsage, default_model_urls,
-    parse_default_model, parse_jetlink_index, read_drive_software, read_model_usage,
+    parse_default_model, parse_jetlink_index, read_drive_software,
 )
 from backend.app.metrics import (
     METRICS_VERSION, SOURCE_EVENTS, SOURCE_ESTIMATED, SOURCE_NONE, SOURCE_PARTIAL,
@@ -60,7 +60,7 @@ DEVICE_CHECKED_KEY = "device_checked_at"
 UNAVAILABLE_MAX = 5000
 
 # Raised when JetLink drives should be read again (Route.model_checked).
-MODEL_VERSION = 3
+MODEL_VERSION = 4
 # A drive counts as one model's when that model drove at least this share of it.
 MAIN_MODEL_SHARE = 0.8
 # Logs of a drive upload over hours; after this, go by the ones that made it.
@@ -430,10 +430,14 @@ def _fetch_drive_logs(client: CommaClient, name: str) -> _DriveLogs:
             if i:
                 raw = client.log_file(url)
             try:
-                if raw is not None:
-                    out.usage.add(read_model_usage(raw))
+                if raw is None:
+                    out.usage.skip_log()
+                else:
+                    out.usage.add_log(raw)
             except LogFormatError as e:
                 logger.warning("Skipping an unreadable log segment: %s", e)
+                out.usage.skip_log()
+        out.usage.finish()
     return out
 
 
@@ -477,6 +481,17 @@ class _ModelNames:
         return f"Mixed: {self.big(software)} + {self.small(software)}"
 
 
+def _store_split(route: Route, usage: ModelUsage):
+    """How a JetLink drive divides over its two models."""
+    big, small = usage.big, usage.small
+    miles, engaged = big.distance + small.distance, big.engaged_distance + small.engaged_distance
+    route.jetlink_miles_share = big.distance / miles if miles else None
+    route.jetlink_engaged_share = big.engaged_distance / engaged if engaged else None
+    route.jetlink_disengagements = big.disengagements
+    route.small_disengagements = small.disengagements
+    route.waiting_disengagements = usage.waiting_disengagements
+
+
 def _read_models(db: Session, client: CommaClient, pool: ThreadPoolExecutor,
                  dongle_id: str, now: datetime) -> int:
     """Fill in the model of drives that don't have one yet, newest first.
@@ -502,6 +517,10 @@ def _read_models(db: Session, client: CommaClient, pool: ThreadPoolExecutor,
                 route.software = _software_label(logs.software)
                 route.jetlink_share = share
                 route.model_name = names.label(logs.software, share)
+                if logs.usage:
+                    route.small_model = names.small(logs.software)
+                    route.big_model = names.big(logs.software) if logs.usage.big_frames else None
+                    _store_split(route, logs.usage)
                 settled = (not logs.software.jetlink
                            or logs.segments >= (route.segment_count or 0)
                            or route.start_time < now - timedelta(days=LOG_UPLOAD_DAYS))
