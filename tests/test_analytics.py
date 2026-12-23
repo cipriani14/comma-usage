@@ -130,3 +130,20 @@ def test_custom_range_end_date_is_inclusive(db_session):
     db_session.commit()
     res = get_analytics(db_session, range_type="custom", custom_start="2026-05-10", custom_end="2026-05-10")
     assert res.summary.total_drives == 1
+
+
+def test_model_stats_group_by_model_with_unknown_last():
+    from backend.app.analytics import build_model_stats
+
+    def drive(model, miles, engaged, count, source="events"):
+        return Route(model_name=model, distance=miles, engaged_miles=engaged,
+                     disengagement_count=count, engagement_source=source)
+    stats = build_model_stats([
+        drive(None, 500, 100, 1), drive("A", 10, 5, 1), drive("B", 60, 54, 2),
+        drive("B", 40, 36, 1), drive("B", 100, None, None, source="none"), drive("C", 5, None, None, source="none"),
+    ])
+    assert [m.name for m in stats] == ["B", "A", "C", None]
+    b = stats[0]
+    assert (b.drives, b.total_miles, b.measured_miles) == (3, 200.0, 100.0)
+    assert (b.engagement_percentage, b.disengagements_per_100_miles) == (90.0, 3.0)
+    assert stats[2].engagement_percentage is None

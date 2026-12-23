@@ -9,7 +9,7 @@ from backend.app.models import Route
 from backend.app.timeutil import utcnow_naive
 from backend.app.schemas import (
     AnalyticsSummary, ChartDataPoint, AnalyticsResponse,
-    TripCategoryStats, AchievementBadge, HeatmapCell
+    TripCategoryStats, ModelStats, AchievementBadge, HeatmapCell
 )
 
 # The clean streak is the longest distance driven engaged without a
@@ -117,6 +117,7 @@ def get_analytics(
         longest_clean_drive_miles=round(longest_clean, 1),
         autonomy_health_score=health,
         categories=build_categories(routes),
+        models=build_model_stats(routes),
         weekly_heatmap=build_weekly_heatmap(routes, tz),
         achievements=build_achievements_all_time(db),
         timezone=str(tz.key),
@@ -162,6 +163,30 @@ def build_categories(routes: List[Route]) -> dict:
             measured_count=len(measured),
         )
     return out
+
+
+def build_model_stats(routes: List[Route]) -> List[ModelStats]:
+    """Per driving model, most driven first; drives without a known model last."""
+    groups = {}
+    for r in routes:
+        groups.setdefault(r.model_name, []).append(r)
+    out = []
+    for name, drives in groups.items():
+        measured = [r for r in drives if _measured(r)]
+        m_miles = sum(r.distance or 0.0 for r in measured)
+        has_data = m_miles > 0
+        out.append(ModelStats(
+            name=name,
+            drives=len(drives),
+            total_miles=round(sum(r.distance or 0.0 for r in drives), 1),
+            measured_drives=len(measured),
+            measured_miles=round(m_miles, 1),
+            engagement_percentage=round(
+                sum(r.engaged_miles or 0.0 for r in measured) / m_miles * 100.0, 1) if has_data else None,
+            disengagements_per_100_miles=round(
+                sum(r.disengagement_count or 0 for r in measured) / m_miles * 100.0, 1) if has_data else None,
+        ))
+    return sorted(out, key=lambda m: (m.name is None, -m.total_miles))
 
 
 def build_weekly_heatmap(routes: List[Route], tz: ZoneInfo = ZoneInfo("UTC")) -> List[HeatmapCell]:

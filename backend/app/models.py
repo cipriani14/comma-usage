@@ -30,6 +30,11 @@ class Route(Base):
     longest_engaged_miles = Column(Float, nullable=True)  # longest stretch without disengaging
     metrics_version = Column(Integer, nullable=True)      # metrics.METRICS_VERSION used
 
+    # From the drive's log (see backend/app/drivelog.py).
+    model_name = Column(String, nullable=True)      # driving model; NULL means unknown
+    software = Column(String, nullable=True)        # branch and short commit
+    model_checked = Column(Integer, nullable=True)  # 1 once settled; NULL is tried on the next sync
+
     created_at = Column(DateTime, default=utcnow_naive)
     updated_at = Column(DateTime, default=utcnow_naive, onupdate=utcnow_naive)
 

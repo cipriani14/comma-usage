@@ -47,6 +47,9 @@ _MIGRATIONS = [
     ("routes", "updated_at", "DATETIME"),
     ("routes", "metrics_version", "INTEGER"),
     ("routes", "longest_engaged_miles", "FLOAT"),
+    ("routes", "model_name", "VARCHAR"),
+    ("routes", "software", "VARCHAR"),
+    ("routes", "model_checked", "INTEGER"),
 ]
 
 

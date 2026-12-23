@@ -10,7 +10,8 @@ part, so they cannot be guessed. Each sync therefore:
   2. asks the device (via athena, only works while it is online) which drives
      it still holds, and fetches any the app is missing by name;
   3. re-measures stored drives that only have estimates, by name;
-  4. compares comma's lifetime drive count with what is stored, to report gaps.
+  4. reads each drive's driving model from its log;
+  5. compares comma's lifetime drive count with what is stored, to report gaps.
 
 Syncing at least every few hours keeps step 1 inside comma's listing window,
 so steps 2 and 3 are only needed to repair the past.
@@ -29,6 +30,9 @@ from sqlalchemy import func, true
 from sqlalchemy.orm import Session
 
 from backend.app.comma_api import CommaAPIError, CommaAuthError, CommaClient, jwt_expiry
+from backend.app.drivelog import (
+    DriveSoftware, default_model_urls, parse_default_model, read_drive_software,
+)
 from backend.app.metrics import (
     METRICS_VERSION, SOURCE_EVENTS, SOURCE_ESTIMATED, SOURCE_NONE, SOURCE_PARTIAL,
     compute_route_metrics, segment_numbers,
@@ -329,6 +333,12 @@ def _run_sync(db: Session, client_factory: Callable[[str], CommaClient]) -> Sync
             if deferred:
                 notes.append(f"{deferred} more drives will be processed on the next sync")
 
+            # 4. The driving model of each drive, from its log.
+            progress.phase = "reading models"
+            waiting = _read_models(db, client, pool, dongle_id, now)
+            if waiting:
+                notes.append(f"{waiting} more drives will have their model read on the next sync")
+
             missing = _missing_count(db, dongle_id)
             if missing and not device_online and not get_config_val(db, DEVICE_CHECKED_KEY):
                 notes.append(
@@ -366,6 +376,65 @@ def _measure_and_save(client: CommaClient, pool: ThreadPoolExecutor, route: Dict
         return False
     writer.save(row, existing)
     return True
+
+
+def _default_model(client: CommaClient, software: DriveSoftware) -> str:
+    """Name of the model a build uses when none is picked on the device."""
+    for url in default_model_urls(software):
+        source = client.public_text(url)
+        name = parse_default_model(source) if source else None
+        if name:
+            return name
+    # The build doesn't name it. Models can change between builds, so say which.
+    return f"Default ({_software_label(software)})"
+
+
+def _software_label(software: DriveSoftware) -> str:
+    return " ".join(p for p in (software.branch, software.commit[:7]) if p) or "unknown build"
+
+
+def _read_models(db: Session, client: CommaClient, pool: ThreadPoolExecutor,
+                 dongle_id: str, now: datetime) -> int:
+    """Fill in the model of drives that don't have one yet, newest first.
+    Returns how many are left for the next sync."""
+    query = db.query(Route).filter(Route.dongle_id == dongle_id, Route.model_checked.is_(None))
+    total = query.count()
+    routes = query.order_by(Route.start_time.desc()).limit(MAX_LOOKUPS_PER_SYNC).all()
+    progress.routes_total += len(routes)
+
+    def fetch(name: str) -> Tuple[Optional[DriveSoftware], bool]:
+        """(software, settled); settled is False when it is worth trying again."""
+        try:
+            raw = client.route_log(name)
+            return (read_drive_software(raw), True) if raw is not None else (None, False)
+        except CommaAPIError as e:
+            logger.warning("Could not fetch the log of a drive: %s", e)
+            return None, False
+        except ValueError as e:  # LogFormatError, or not a valid comma route name
+            logger.warning("Could not read the model of a drive: %s", e)
+            return None, True
+
+    defaults: Dict[str, Optional[str]] = {}
+    for route, (software, settled) in zip(routes, pool.map(fetch, [r.route_name for r in routes])):
+        if software is not None:
+            route.software = _software_label(software)
+            name = software.model
+            if name is None:
+                if software.commit not in defaults:
+                    try:
+                        defaults[software.commit] = _default_model(client, software)
+                    except CommaAPIError as e:
+                        logger.warning("Could not look up the default model: %s", e)
+                        defaults[software.commit] = None
+                name = defaults[software.commit]
+                settled = name is not None
+            route.model_name = name
+        # Logs of recent drives may still be uploading; older ones won't appear.
+        if settled or (software is None and route.start_time < now - timedelta(days=RECHECK_DAYS)):
+            route.model_checked = 1
+        db.commit()
+        progress.routes_done += 1
+    return total - len(routes)
 
 
 def _missing_count(db: Session, dongle_id: str) -> int:
@@ -460,6 +529,9 @@ def seed_demo_routes(db: Session, count: int = 35) -> int:
             longest_engaged_miles=round(engaged_miles * (1.0 if eng_pct >= 95 else 0.5), 2),
             metrics_version=METRICS_VERSION,
             engagement_source=SOURCE_EVENTS,
+            model_name="CD210 (Default)" if i >= 15 else "Demo Model",
+            software="demo",
+            model_checked=1,
             segment_count=int(duration_sec // 60) + 1,
             segments_measured=int(duration_sec // 60) + 1,
         ))

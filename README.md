@@ -37,6 +37,12 @@ exact name, and names contain a random part, so they can't be guessed. So:
   stored drives are re-measured automatically.
 - The clean streak is the longest distance driven engaged in one go, without
   a disengagement.
+- Each drive's driving model is read from its log (`qlog`), which records the
+  model picked on the device (sunnypilot and forks such as BluePilot). When none
+  was picked, the default model's name is looked up in the software's public
+  GitHub repository, from the exact commit the drive ran. Drives whose log comma
+  doesn't have show "—". Big models running on external hardware (chestnut,
+  JetLink) are not detected: those drives show the on-device model.
 - "All time" shows comma's lifetime drive and mile totals, which include
   drives the device deleted before this app stored them. Engagement figures
   only cover stored drives.

@@ -1,0 +1,221 @@
+"""
+Read which driving model a drive used from its openpilot log (qlog).
+
+comma's API reports the software commit of a drive but not the model, and on
+sunnypilot-based forks (sunnypilot, BluePilot) the model is picked on the
+device. Every log starts with an `initData` message that includes a copy of
+the device's params at the start of the drive; `ModelManager_ActiveBundle`
+holds the picked model as JSON, and is absent when the default is in use.
+
+Logs are Cap'n Proto messages. Only one struct is needed, so it is read
+directly instead of depending on the full cereal schema. Field positions
+follow from cereal/log.capnp; they never change, since that would break
+reading old logs:
+  Event:    union tag = u16 at byte 8 (0 = initData), payload = pointer 0
+  InitData: gitCommit = pointer 8, gitBranch = 9, gitRemote = 10, params = 14
+  Map:      entries = pointer 0, a list of {key = pointer 0, value = pointer 1}
+"""
+import bz2
+import io
+import json
+import re
+import struct
+from dataclasses import dataclass
+from typing import Dict, List, Optional, Tuple
+
+import zstandard
+
+ACTIVE_MODEL_PARAM = "ModelManager_ActiveBundle"
+# initData is well under 1 MB; anything much larger is not a log we understand.
+MAX_MESSAGE_BYTES = 32 * 1024 * 1024
+MAX_SEGMENTS = 512
+MAX_MODEL_NAME = 80
+
+
+class LogFormatError(ValueError):
+    """The file is not a log this module can read."""
+
+
+@dataclass
+class DriveSoftware:
+    branch: str
+    commit: str
+    remote: str
+    model: Optional[str]  # None: no model picked, the software's default is used
+
+
+class _Message:
+    """Just enough of a Cap'n Proto reader to follow struct/list/text pointers."""
+
+    def __init__(self, segments: List[bytes]):
+        self.segments = segments
+
+    def _word(self, seg: int, word: int) -> int:
+        if word < 0:
+            raise LogFormatError("pointer out of bounds")
+        return struct.unpack_from("<Q", self.segments[seg], word * 8)[0]
+
+    def _follow(self, seg: int, word: int) -> Optional[Tuple[int, int, int]]:
+        """Resolve a pointer to (segment, target word, pointer value); None if null."""
+        ptr = self._word(seg, word)
+        if ptr == 0:
+            return None
+        if ptr & 3 == 2:  # far pointer: the real one is in another segment
+            far_seg, pad = ptr >> 32, (ptr >> 3) & 0x1FFFFFFF
+            if ptr & 4:  # double far: explicit location, then the tag
+                loc = self._word(far_seg, pad)
+                return loc >> 32, (loc >> 3) & 0x1FFFFFFF, self._word(far_seg, pad + 1)
+            seg, word = far_seg, pad
+            ptr = self._word(seg, word)
+        offset = (ptr >> 2) & 0x3FFFFFFF
+        if offset & 0x20000000:
+            offset -= 0x40000000
+        return seg, word + 1 + offset, ptr
+
+    def struct(self, seg: int, word: int) -> Optional[Tuple[int, int, int, int]]:
+        """(segment, data word, first pointer word, pointer count)"""
+        target = self._follow(seg, word)
+        if target is None:
+            return None
+        seg, start, ptr = target
+        if ptr & 3 != 0:
+            raise LogFormatError("expected a struct")
+        return seg, start, start + ((ptr >> 32) & 0xFFFF), ptr >> 48
+
+    def data(self, seg: int, word: int) -> bytes:
+        target = self._follow(seg, word)
+        if target is None:
+            return b""
+        seg, start, ptr = target
+        if ptr & 3 != 1 or (ptr >> 32) & 7 != 2 or start < 0:
+            raise LogFormatError("expected bytes")
+        return self.segments[seg][start * 8:start * 8 + (ptr >> 35)]
+
+    def text(self, seg: int, word: int) -> str:
+        return self.data(seg, word).rstrip(b"\0").decode("utf-8", "replace")
+
+    def text_map(self, seg: int, word: int) -> Dict[str, bytes]:
+        holder = self.struct(seg, word)
+        if holder is None or holder[3] < 1:
+            return {}
+        target = self._follow(holder[0], holder[2])
+        if target is None:
+            return {}
+        seg, start, ptr = target
+        if ptr & 3 != 1 or (ptr >> 32) & 7 != 7:
+            raise LogFormatError("expected a list of structs")
+        tag = self._word(seg, start)
+        count, data_words, ptr_words = (tag >> 2) & 0x3FFFFFFF, (tag >> 32) & 0xFFFF, tag >> 48
+        if ptr_words < 2:
+            raise LogFormatError("unexpected map entry")
+        out = {}
+        for i in range(count):
+            entry = start + 1 + i * (data_words + ptr_words) + data_words
+            out[self.text(seg, entry)] = self.data(seg, entry + 1)
+        return out
+
+
+def _open_log(raw: bytes):
+    if raw[:4] == b"\x28\xb5\x2f\xfd":
+        return zstandard.ZstdDecompressor().stream_reader(io.BytesIO(raw), read_across_frames=True)
+    if raw[:3] == b"BZh":
+        return bz2.BZ2File(io.BytesIO(raw))
+    raise LogFormatError("unknown compression")
+
+
+def _read_exactly(stream, size: int) -> bytes:
+    chunks = []
+    while size > 0:
+        chunk = stream.read(size)
+        if not chunk:
+            raise LogFormatError("log is cut short")
+        chunks.append(chunk)
+        size -= len(chunk)
+    return b"".join(chunks)
+
+
+def _first_message(raw: bytes) -> _Message:
+    """Decompress only as far as the end of the first message."""
+    stream = _open_log(raw)
+    count = struct.unpack("<I", _read_exactly(stream, 4))[0] + 1
+    if count > MAX_SEGMENTS:
+        raise LogFormatError("too many segments")
+    sizes = struct.unpack(f"<{count}I", _read_exactly(stream, 4 * count))
+    if count % 2 == 0:  # the header is padded to a whole word
+        _read_exactly(stream, 4)
+    if sum(sizes) * 8 > MAX_MESSAGE_BYTES:
+        raise LogFormatError("message too large")
+    return _Message([_read_exactly(stream, 8 * s) for s in sizes])
+
+
+def _picked_model(value: Optional[bytes]) -> Optional[str]:
+    if not value:
+        return None
+    try:
+        bundle = json.loads(value)
+    except ValueError as e:
+        raise LogFormatError("unreadable model param") from e
+    if not isinstance(bundle, dict) or not bundle:
+        return None
+    for key in ("displayName", "internalName", "ref"):
+        name = bundle.get(key)
+        if isinstance(name, str) and name.strip():
+            return name.strip()[:MAX_MODEL_NAME]
+    return None
+
+
+def read_drive_software(raw: bytes) -> DriveSoftware:
+    """Parse a compressed qlog/rlog. Raises LogFormatError if it can't be read."""
+    try:
+        msg = _first_message(raw)
+        event = msg.struct(0, 0)
+        if event is None or event[3] < 1:
+            raise LogFormatError("empty message")
+        seg, data, ptrs, _ = event
+        if struct.unpack_from("<H", msg.segments[seg], data * 8 + 8)[0] != 0:
+            raise LogFormatError("log does not start with initData")
+        init = msg.struct(seg, ptrs)
+        if init is None or init[3] < 15:
+            raise LogFormatError("no params in initData")
+        seg, _, ptrs, _ = init
+        params = msg.text_map(seg, ptrs + 14)
+        return DriveSoftware(
+            commit=msg.text(seg, ptrs + 8),
+            branch=msg.text(seg, ptrs + 9),
+            remote=msg.text(seg, ptrs + 10),
+            model=_picked_model(params.get(ACTIVE_MODEL_PARAM)),
+        )
+    except (struct.error, IndexError, OSError, EOFError, zstandard.ZstdError) as e:
+        raise LogFormatError(f"corrupt log ({type(e).__name__})") from e
+
+
+# --- the default model's name ---------------------------------------------------
+
+# Where forks keep the default model's name, newest layout first.
+DEFAULT_MODEL_FILES = (
+    "openpilot/sunnypilot/models/model_name.py",
+    "sunnypilot/models/model_name.py",
+    "sunnypilot/common/model.h",
+    "common/model.h",
+)
+_DEFAULT_RE = re.compile(r'^(?:#define\s+)?DEFAULT_MODEL\s*=?\s*"([^"\n]+)"', re.MULTILINE)
+_REMOTE_RE = re.compile(
+    r"^(?:https://|ssh://git@|git@)?github\.com[/:]([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:\.git)?/?$")
+_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
+
+
+def default_model_urls(software: DriveSoftware) -> List[str]:
+    """Public GitHub files that may name the default model of this build."""
+    remote = _REMOTE_RE.match(software.remote)
+    if not remote or not _COMMIT_RE.match(software.commit):
+        return []
+    base = f"https://raw.githubusercontent.com/{remote[1]}/{remote[2]}/{software.commit}"
+    return [f"{base}/{path}" for path in DEFAULT_MODEL_FILES]
+
+
+def parse_default_model(source: str) -> Optional[str]:
+    match = _DEFAULT_RE.search(source)
+    if not match:
+        return None
+    name = match[1].removesuffix("(Default)").strip()
+    return f"{name[:MAX_MODEL_NAME]} (Default)" if name else None

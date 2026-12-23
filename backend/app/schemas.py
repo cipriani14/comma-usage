@@ -29,6 +29,8 @@ class RouteBase(BaseModel):
     disengaged_miles: Optional[float] = None
     disengagement_count: Optional[int] = None
     engagement_source: str = "none"
+    model_name: Optional[str] = None
+    software: Optional[str] = None
 
 class RouteOut(RouteBase):
     id: int
@@ -43,6 +45,15 @@ class TripCategoryStats(BaseModel):
     engaged_miles: float
     engagement_percentage: float
     measured_count: int = 0
+
+class ModelStats(BaseModel):
+    name: Optional[str]  # null groups the drives whose model is unknown
+    drives: int
+    total_miles: float
+    measured_drives: int
+    measured_miles: float
+    engagement_percentage: Optional[float] = None
+    disengagements_per_100_miles: Optional[float] = None
 
 class AchievementBadge(BaseModel):
     id: str
@@ -82,6 +93,7 @@ class AnalyticsSummary(BaseModel):
     autonomy_health_score: Optional[int] = None
 
     categories: Dict[str, TripCategoryStats] = {}
+    models: List[ModelStats] = []
     weekly_heatmap: List[HeatmapCell] = []
     achievements: List[AchievementBadge] = []
 

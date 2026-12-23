@@ -818,6 +818,7 @@ footer {
   color: #FCA5A5;
 }
 .alert-banner.hidden { display: none; }
+.table-card.hidden { display: none; }
 .alert-banner span { flex: 1; }
 .alert-banner-action { flex-shrink: 0; }
 
