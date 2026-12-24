@@ -22,9 +22,12 @@ Terminology used in the database:
   override_*    the part of engaged where the driver was overriding
   disengaged_*  time / miles with openpilot off (driven manually)
 """
+import json
 from bisect import bisect_right
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
+
+from backend.app.trace import build_trace
 
 OVERRIDE_STATES = {"overriding", "preEnabled"}
 DAY_MS = 24 * 60 * 60 * 1000
@@ -32,7 +35,7 @@ PARKING_GRACE_MS = 2 * 60 * 1000
 
 # Bump when the rules above change: stored drives measured with an older
 # version are re-measured by later syncs.
-METRICS_VERSION = 3
+METRICS_VERSION = 4
 
 SOURCE_EVENTS = "events"      # every segment had engagement data
 SOURCE_PARTIAL = "partial"    # some segments had data (still uploading, or missing)
@@ -166,6 +169,7 @@ def compute_route_metrics(
         "disengaged_miles": None,
         "disengagement_count": None,
         "longest_engaged_miles": None,
+        "trace": None,
         "metrics_version": METRICS_VERSION,
     }
     if source == SOURCE_NONE:
@@ -178,8 +182,7 @@ def compute_route_metrics(
 
     # --- time in each state ---
     engaged_ms = override_ms = 0.0
-    disengagements = 0
-    last_disengaged_at = None
+    takeovers: List[float] = []
     prev_engaged = False
     run_start, longest_run_ms = None, 0.0
     cursor, state = 0.0, (False, False)
@@ -191,16 +194,14 @@ def compute_route_metrics(
         if state[1]:
             override_ms += span
         if prev_engaged and not val[0]:
-            disengagements += 1
-            last_disengaged_at = off
+            takeovers.append(off)
             longest_run_ms = max(longest_run_ms, off - run_start)
         elif val[0] and not prev_engaged:
             run_start = off
         prev_engaged = val[0]
         cursor, state = off, val
-    if (last_disengaged_at is not None and not state[0]
-            and duration_ms - last_disengaged_at <= PARKING_GRACE_MS):
-        disengagements -= 1  # taking over to park
+    if takeovers and not state[0] and duration_ms - takeovers[-1] <= PARKING_GRACE_MS:
+        takeovers.pop()  # taking over to park
     if state[0] and run_start is not None:
         longest_run_ms = max(longest_run_ms, duration_ms - run_start)
     tail = max(0.0, duration_ms - cursor)
@@ -237,6 +238,7 @@ def compute_route_metrics(
     else:
         engaged_frac = override_frac = 0.0
 
+    trace = build_trace(coords_by_segment, lambda t: _state_at(offsets, values, t)[0], takeovers)
     engaged_miles = distance * engaged_frac
     if gps_total > 0:
         longest_miles = distance * gps_longest_run / gps_total
@@ -249,7 +251,8 @@ def compute_route_metrics(
         "engaged_miles": round(engaged_miles, 3),
         "override_miles": round(distance * override_frac, 3),
         "disengaged_miles": round(max(0.0, distance - engaged_miles), 3),
-        "disengagement_count": disengagements,
+        "disengagement_count": len(takeovers),
         "longest_engaged_miles": round(min(longest_miles, engaged_miles), 3),
+        "trace": json.dumps(trace, separators=(",", ":")) if trace else None,
     })
     return row

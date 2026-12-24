@@ -73,6 +73,15 @@ def test_disengagements_and_distance_belong_to_the_model_that_drove():
     assert usage.small.engaged_distance == pytest.approx(30 * 20 + 20 * 15, rel=0.03)
 
 
+def test_jetlink_stretches_for_drawing():
+    trace = read_model_usage(*SPLIT).trace()
+    assert trace["k"] == "wbb"  # the first one let JetLink take over
+    [[a, b]] = trace["s"]
+    metres = 30 * 20 + 80 * 30 + 140 * 10 + 20 * 15
+    assert 0 < a < b < 1 and b - a == pytest.approx((80 * 30 + 140 * 10) / metres, abs=0.05)
+    assert read_model_usage(SPLIT[0], None, SPLIT[1]).trace() is None  # positions would be off
+
+
 def test_a_missing_segment_never_invents_a_disengagement():
     usage = read_model_usage(SPLIT[0], None, SPLIT[1])
     assert (usage.big.disengagements, usage.small.disengagements) == (1, 1)

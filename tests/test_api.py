@@ -1,3 +1,5 @@
+import re
+
 import pytest
 from datetime import datetime, timedelta, timezone
 from fastapi.testclient import TestClient
@@ -58,7 +60,43 @@ def test_analytics_endpoint():
     assert "summary" in data
     assert data["summary"]["total_drives"] == 1
     assert data["summary"]["total_miles"] == 25.0
-    assert len(data["trip_breakdown"]) == 1
+    assert sum(b["drives"] for b in data["timeline"]) == 1
+
+
+def test_routes_can_be_searched_sorted_and_paged():
+    db = TestingSessionLocal()
+    start = datetime.now(timezone.utc).replace(tzinfo=None)
+    for i, (miles, takeovers, model) in enumerate([(5.0, 1, "CD210"), (50.0, 0, "Fairy Tale via JetLink"),
+                                                   (20.0, 7, "100%_Model"), (0.02, 0, None), (9.0, None, "CD210")]):
+        db.add(Route(route_name=f"000|{i}", dongle_id="000", start_time=start - timedelta(days=i * 5),
+                     end_time=start, distance=miles, duration=60.0, disengagement_count=takeovers, model_name=model,
+                     trace='{"w":1,"h":0,"p":[[0,0,1],[1,0,1]],"k":[]}' if i == 0 else None))
+    db.commit()
+    db.close()
+
+    def names(**params):
+        res = client.get("/api/routes", params=params)
+        assert res.status_code == 200
+        return [r["route_name"][-1] for r in res.json()]
+    assert names() == ["0", "1", "2", "3", "4"]
+    assert names(range_type="7d") == ["0", "1"]
+    assert names(parked=False, sort="longest") == ["1", "2", "4", "0"]
+    assert names(sort="takeovers", limit=2) == ["2", "0"]
+    assert names(limit=2, offset=2) == ["2", "3"]
+    assert names(q="jetlink") == ["1"]
+    assert names(q="%_") == ["2"]  # not wildcards
+    assert names(route_name="000|3") == ["3"]
+    assert client.get("/api/routes", params={"sort": "nope"}).status_code == 422
+    assert client.get("/api/routes").json()[0]["trace"]["p"][1] == [1, 0, 1]
+
+
+def test_page_only_loads_its_own_files():
+    html = client.get("/").text
+    urls = re.findall(r'(?:src|href)="(/[^"]+)"', html)
+    assert len(urls) >= 5
+    for url in urls:
+        assert client.get(url).status_code == 200, url
+    assert not re.findall(r'(?:src|<link[^>]*href)="https?:', html)
 
 def test_settings_endpoint():
     res = client.get("/api/settings")

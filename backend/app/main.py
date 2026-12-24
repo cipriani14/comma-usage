@@ -9,6 +9,7 @@ from typing import Optional, List
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Depends, Query, HTTPException, Request
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func
@@ -25,11 +26,11 @@ from backend.app.schemas import (
 from backend.app.sync import (
     get_config_val, set_config_val, sync_lock, progress, run_sync_job, _missing_count, DEVICE_CHECKED_KEY
 )
-from backend.app.analytics import get_analytics
+from backend.app.analytics import PARKED_MILES, user_tz, get_analytics, range_start
 from backend.app.security import security_middleware, auth_enabled
 from backend.app.timeutil import utcnow_naive
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "2.0.0"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("comma_app")
@@ -142,6 +143,7 @@ app = FastAPI(
 # No CORS middleware: the frontend is served from the same origin, so
 # cross-origin access is intentionally not allowed.
 app.middleware("http")(security_middleware)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 
 base_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 templates_dir = os.path.join(base_dir, "frontend", "templates")
@@ -237,13 +239,27 @@ def list_routes(
     limit: int = Query(100, ge=1, le=1000),
     offset: int = Query(0, ge=0),
     range_type: str = Query("all", pattern="^(7d|30d|all)$"),
+    q: str = Query("", max_length=80, description="part of the route or model name"),
+    parked: bool = Query(True, description="include drives that went nowhere"),
+    sort: str = Query("recent", pattern="^(recent|longest|takeovers)$"),
+    route_name: Optional[str] = Query(None, max_length=80),
     db: Session = Depends(get_db)
 ):
     query = db.query(Route)
-    if range_type == "7d":
-        query = query.filter(Route.start_time >= utcnow_naive() - timedelta(days=7))
-    elif range_type == "30d":
-        query = query.filter(Route.start_time >= utcnow_naive() - timedelta(days=30))
+    start = range_start(range_type, user_tz(db))
+    if start:
+        query = query.filter(Route.start_time >= start)
+    if route_name:
+        query = query.filter(Route.route_name == route_name)
+    if q.strip():
+        query = query.filter(Route.route_name.icontains(q.strip(), autoescape=True)
+                             | Route.model_name.icontains(q.strip(), autoescape=True))
+    if not parked:
+        query = query.filter(Route.distance >= PARKED_MILES)
+    if sort == "longest":
+        query = query.order_by(Route.distance.desc())
+    elif sort == "takeovers":
+        query = query.order_by(func.coalesce(Route.disengagement_count, 0).desc())
     return query.order_by(Route.start_time.desc()).offset(offset).limit(limit).all()
 
 

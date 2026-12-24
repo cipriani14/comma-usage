@@ -1,3 +1,4 @@
+import json
 import re
 from datetime import datetime
 from typing import List, Optional, Dict, Any
@@ -37,6 +38,17 @@ class RouteBase(BaseModel):
     jetlink_disengagements: Optional[int] = None
     small_disengagements: Optional[int] = None
     waiting_disengagements: Optional[int] = None
+    small_model: Optional[str] = None
+    big_model: Optional[str] = None
+    jetlink_engaged_share: Optional[float] = None
+    longest_engaged_miles: Optional[float] = None
+    trace: Optional[Dict[str, Any]] = None          # see trace.py
+    jetlink_trace: Optional[Dict[str, Any]] = None  # see drivelog.ModelUsage.trace
+
+    @field_validator("trace", "jetlink_trace", mode="before")
+    @classmethod
+    def _from_json(cls, v):
+        return json.loads(v) if isinstance(v, str) else v
 
 class RouteOut(RouteBase):
     id: int
@@ -51,6 +63,7 @@ class TripCategoryStats(BaseModel):
     engaged_miles: float
     engagement_percentage: float
     measured_count: int = 0
+    miles_per_disengagement: Optional[float] = None
 
 class ModelStats(BaseModel):
     name: Optional[str]  # null groups the drives whose model is unknown
@@ -58,17 +71,33 @@ class ModelStats(BaseModel):
     total_miles: float
     measured_drives: int
     measured_miles: float
+    engaged_miles: float = 0.0
+    miles_per_disengagement: Optional[float] = None
     engagement_percentage: Optional[float] = None
     disengagements: Optional[int] = None
     disengagements_per_100_miles: Optional[float] = None
 
-class AchievementBadge(BaseModel):
+class Record(BaseModel):
+    """A personal best: clean_stretch | longest_drive | best_day (miles), clean_run (drives)"""
     id: str
-    title: str
-    description: str
-    icon: str
-    unlocked: bool
-    progress_text: Optional[str] = None
+    value: float
+    date: str
+    route_name: Optional[str] = None
+
+class PreviousPeriod(BaseModel):
+    measured_miles: float
+    engagement_percentage: float
+    miles_per_disengagement: Optional[float] = None
+
+class PeriodBar(BaseModel):
+    """Miles of a day, week or month by who drove."""
+    start: str
+    drives: int = 0
+    jetlink_miles: float = 0.0
+    comma_miles: float = 0.0    # openpilot with the on-device model
+    manual_miles: float = 0.0
+    unknown_miles: float = 0.0  # no engagement data
+    disengagements: int = 0
 
 class HeatmapCell(BaseModel):
     day_index: int      # 0=Mon, 6=Sun
@@ -97,32 +126,26 @@ class AnalyticsSummary(BaseModel):
     total_disengagements: int = 0
     disengagements_per_100_miles: float = 0.0
     longest_clean_drive_miles: float = 0.0
-    autonomy_health_score: Optional[int] = None
+    miles_per_disengagement: Optional[float] = None  # engaged miles; null without any
+    jetlink_miles: float = 0.0  # part of engaged_miles
+    parked_drives: int = 0      # under analytics.PARKED_MILES
+    previous: Optional[PreviousPeriod] = None
 
     categories: Dict[str, TripCategoryStats] = {}
     models: List[ModelStats] = []
     weekly_heatmap: List[HeatmapCell] = []
-    achievements: List[AchievementBadge] = []
+    # Over every stored drive, whatever the range:
+    records: List[Record] = []
+    lifetime_engaged_miles: float = 0.0
 
     timezone: str = "UTC"
     start_date: Optional[str] = None
     end_date: Optional[str] = None
 
-class ChartDataPoint(BaseModel):
-    route_name: str
-    date_str: str
-    time_str: str
-    distance: float
-    duration_minutes: float
-    engagement_percentage: Optional[float] = None
-    engaged_miles: Optional[float] = None
-    override_miles: Optional[float] = None
-    disengaged_miles: Optional[float] = None
-    measured: bool = False
-
 class AnalyticsResponse(BaseModel):
     summary: AnalyticsSummary
-    trip_breakdown: List[ChartDataPoint]
+    timeline_unit: str = "day"  # day | week | month
+    timeline: List[PeriodBar] = []
 
 class SettingsUpdate(BaseModel):
     comma_jwt: Optional[str] = None

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, DateTime
+from sqlalchemy import Column, Integer, String, Float, DateTime, Text
 from backend.app.database import Base
 from backend.app.timeutil import utcnow_naive
 
@@ -28,6 +28,7 @@ class Route(Base):
     segment_count = Column(Integer, nullable=True)
     segments_measured = Column(Integer, nullable=True)
     longest_engaged_miles = Column(Float, nullable=True)  # longest stretch without disengaging
+    trace = Column(Text, nullable=True)                   # JSON, see trace.py
     metrics_version = Column(Integer, nullable=True)      # metrics.METRICS_VERSION used
 
     # From the drive's log (see backend/app/drivelog.py).
@@ -43,6 +44,7 @@ class Route(Base):
     jetlink_disengagements = Column(Integer, nullable=True)
     small_disengagements = Column(Integer, nullable=True)
     waiting_disengagements = Column(Integer, nullable=True)  # of small_*: JetLink was waiting to take over
+    jetlink_trace = Column(Text, nullable=True)      # JSON, see drivelog.ModelUsage.trace
     model_checked = Column(Integer, nullable=True)  # sync.MODEL_VERSION once settled; else tried on the next sync
 
     created_at = Column(DateTime, default=utcnow_naive)

@@ -228,7 +228,7 @@ def test_settings_report_token_expiry():
 def test_assets_are_versioned_and_revalidated():
     html = client.get("/").text
     assert f"/static/js/app.js?v={main.ASSET_VERSION}" in html
-    assert f"/static/css/style.css?v={main.ASSET_VERSION}" in html
+    assert f"/static/css/app.css?v={main.ASSET_VERSION}" in html
     res = client.get(f"/static/js/app.js?v={main.ASSET_VERSION}")
     assert res.status_code == 200
     assert res.headers["Cache-Control"] == "no-cache"

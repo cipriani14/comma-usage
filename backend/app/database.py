@@ -58,6 +58,8 @@ _MIGRATIONS = [
     ("routes", "jetlink_disengagements", "INTEGER"),
     ("routes", "small_disengagements", "INTEGER"),
     ("routes", "waiting_disengagements", "INTEGER"),
+    ("routes", "trace", "TEXT"),
+    ("routes", "jetlink_trace", "TEXT"),
 ]
 
 
