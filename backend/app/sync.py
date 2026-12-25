@@ -19,7 +19,6 @@ so steps 2 and 3 are only needed to repair the past.
 import json
 import logging
 import os
-import random
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -60,7 +59,7 @@ DEVICE_CHECKED_KEY = "device_checked_at"
 UNAVAILABLE_MAX = 5000
 
 # Raised when JetLink drives should be read again (Route.model_checked).
-MODEL_VERSION = 4
+MODEL_VERSION = 5
 # A drive counts as one model's when that model drove at least this share of it.
 MAIN_MODEL_SHARE = 0.8
 # Logs of a drive upload over hours; after this, go by the ones that made it.
@@ -382,6 +381,13 @@ def _measure_and_save(client: CommaClient, pool: ThreadPoolExecutor, route: Dict
     if not row:
         logger.info("Nothing to measure for %s (no start time)", route.get("fullname"))
         return False
+    if (existing is not None and existing.engagement_source == SOURCE_EVENTS
+            and row["engagement_source"] != SOURCE_EVENTS
+            and row["segment_count"] <= (existing.segment_count or 0)):
+        # comma no longer has all of this drive's files: keep the full measurement.
+        existing.metrics_version = METRICS_VERSION
+        writer.db.commit()
+        return False
     writer.save(row, existing)
     return True
 
@@ -490,6 +496,8 @@ def _store_split(route: Route, usage: ModelUsage):
     route.jetlink_disengagements = big.disengagements
     route.small_disengagements = small.disengagements
     route.waiting_disengagements = usage.waiting_disengagements
+    trace = usage.trace()
+    route.jetlink_trace = json.dumps(trace, separators=(",", ":")) if trace else None
 
 
 def _read_models(db: Session, client: CommaClient, pool: ThreadPoolExecutor,
@@ -575,65 +583,3 @@ def run_sync_job(lock_held: bool = False) -> Optional[Tuple[int, str]]:
         db.close()
         progress.running = False
         sync_lock.release()
-
-
-# --- demo data (development only) ------------------------------------------------
-
-def seed_demo_routes(db: Session, count: int = 35) -> int:
-    """
-    Populate a demo dataset for local testing. Deterministic, so calling it
-    repeatedly is idempotent.
-    """
-    base_anchor = datetime(2026, 8, 1, 12, 0, 0)
-    added_count = 0
-    rng = random.Random(1337)
-
-    for i in range(count):
-        trip_date = base_anchor - timedelta(hours=i * 20)
-        trip_type = rng.choices(["highway", "suburban", "city"], weights=[0.45, 0.35, 0.20])[0]
-        if trip_type == "highway":
-            distance = rng.uniform(25.0, 85.0)
-            duration_sec = (distance / rng.uniform(55.0, 72.0)) * 3600
-            eng_pct = rng.uniform(88.0, 98.5)
-        elif trip_type == "suburban":
-            distance = rng.uniform(8.0, 24.0)
-            duration_sec = (distance / rng.uniform(32.0, 48.0)) * 3600
-            eng_pct = rng.uniform(58.0, 84.0)
-        else:
-            distance = rng.uniform(2.5, 7.5)
-            duration_sec = (distance / rng.uniform(18.0, 28.0)) * 3600
-            eng_pct = rng.uniform(25.0, 62.0)
-
-        route_name = f"{DEMO_DONGLE_ID}|{trip_date:%Y-%m-%d--%H-%M-%S}"
-        if db.query(Route).filter(Route.route_name == route_name).first():
-            continue
-        engaged_miles = distance * eng_pct / 100.0
-        db.add(Route(
-            route_name=route_name,
-            dongle_id=DEMO_DONGLE_ID,
-            start_time=trip_date,
-            end_time=trip_date + timedelta(seconds=duration_sec),
-            distance=round(distance, 2),
-            duration=round(duration_sec, 1),
-            engaged_duration=round(duration_sec * eng_pct / 100.0, 1),
-            override_duration=0.0,
-            engagement_percentage=round(eng_pct, 1),
-            engaged_miles=round(engaged_miles, 2),
-            override_miles=0.0,
-            disengaged_miles=round(distance - engaged_miles, 2),
-            disengagement_count=0 if eng_pct >= 95 else max(1, int((distance - engaged_miles) / 3.5)),
-            longest_engaged_miles=round(engaged_miles * (1.0 if eng_pct >= 95 else 0.5), 2),
-            metrics_version=METRICS_VERSION,
-            engagement_source=SOURCE_EVENTS,
-            model_name="CD210 (Default)" if i >= 15 else "Demo Model",
-            software="demo",
-            model_checked=MODEL_VERSION,
-            segment_count=int(duration_sec // 60) + 1,
-            segments_measured=int(duration_sec // 60) + 1,
-        ))
-        added_count += 1
-
-    if not get_config_val(db, "dongle_id"):
-        set_config_val(db, "dongle_id", DEMO_DONGLE_ID)
-    db.commit()
-    return added_count

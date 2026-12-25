@@ -95,6 +95,10 @@ class ModelUsage:
         self._moved_at: Optional[int] = None
         self._end = 0
         self._last: Optional[Tuple[int, bool, bool]] = None  # last disengagement: time, big, waiting
+        self._moved = 0.0                     # metres so far
+        self._stretches: List[List[float]] = []  # metres where the big model took over and left
+        self._drivers = ""                    # per disengagement: who was driving, see trace()
+        self._complete = True
 
     def add_log(self, raw: bytes):
         """Add the next segment. Raises LogFormatError, adding nothing, if it can't be read."""
@@ -118,11 +122,13 @@ class ModelUsage:
     def skip_log(self):
         """A segment is missing: what happened in it is unknown."""
         self._engaged = self._moved_at = None
+        self._complete = False
 
     def finish(self):
         """After the last log: turning openpilot off to park is not a disengagement."""
         if self._last and not self._engaged and self._end - self._last[0] <= PARKING_GRACE_MS * 1_000_000:
             self._count(-1, *self._last[1:])
+            self._drivers = self._drivers[:-1]
         self._last = None
 
     def _count(self, n: int, big: bool, waiting: bool):
@@ -133,6 +139,7 @@ class ModelUsage:
         if self._engaged and not engaged:
             self._last = (time, self._state == JETLINK_RUNNING, self._state == JETLINK_READY)
             self._count(1, *self._last[1:])
+            self._drivers += "b" if self._last[1] else "w" if self._last[2] else "s"
         self._engaged = engaged
 
     def _move(self, time: int, speed: float):
@@ -141,7 +148,25 @@ class ModelUsage:
             totals = self.big if self._state == JETLINK_RUNNING else self.small
             totals.distance += metres
             totals.engaged_distance += metres if self._engaged else 0.0
+            if self._state == JETLINK_RUNNING:
+                if self._stretches and self._stretches[-1][1] == self._moved:
+                    self._stretches[-1][1] += metres
+                else:
+                    self._stretches.append([self._moved, self._moved + metres])
+            self._moved += metres
         self._moved_at = time
+
+    def trace(self) -> Optional[Dict[str, Any]]:
+        """
+        Where JetLink drove, to draw it on the drive's shape (trace.py):
+          "s": stretches where its model was in charge, as [from, to] parts of the distance
+          "k": who drove before each takeover: b(ig), s(mall), w = small, JetLink waiting
+        None when a log is missing, since positions would be off.
+        """
+        if not self._complete or not self._moved:
+            return None
+        return {"s": [[round(a / self._moved, 4), round(b / self._moved, 4)] for a, b in self._stretches],
+                "k": self._drivers}
 
     @property
     def big_share(self) -> Optional[float]:

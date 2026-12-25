@@ -3,18 +3,31 @@
 Self-hosted dashboard for comma / openpilot drive metrics. It syncs routes from
 the Comma Connect API daily into a local SQLite database.
 
-![Dashboard overview: totals, engagement by trip type, and a comparison of driving models](docs/screenshots/overview.webp)
+![The top of the dashboard: how much of your driving comma did, and your latest drive drawn as a line with a comma at every takeover](docs/screenshots/top.webp)
 
 <details>
 <summary>More screenshots</summary>
 
-![Weekly heatmap, engagement per trip, and miles over time](docs/screenshots/charts.webp)
+![Miles per day by who drove, trip lengths, when you drive, and driving models compared](docs/screenshots/report.webp)
 
-![Drives table with the driving model used on each drive](docs/screenshots/drives.webp)
+![Lifetime comma miles along famous roads, personal bests, and every drive](docs/screenshots/road.webp)
+
+![On a phone, at day and at night](docs/screenshots/phone.webp)
 
 </details>
 
 _Screenshots use made-up data._
+
+## Reading it
+
+- Every drive is drawn as its own shape. The thick line is comma driving (blue
+  with JetLink), the dotted line is you, and each pink **comma is a takeover**:
+  the moment openpilot was turned off mid-drive. A hollow comma is a takeover
+  that let a waiting JetLink in. Play replays the drive.
+- **Miles between takeovers** is the main number: the distance comma drove
+  divided by the number of takeovers.
+- The dashboard follows your device's light or dark mode, and can be added to
+  a phone's home screen.
 
 ## Running on Unraid (Docker Compose)
 
@@ -43,21 +56,26 @@ exact name, and names contain a random part, so they can't be guessed. So:
 - Engagement is measured, not estimated: each drive's per-minute
   `events.json` (openpilot on/off/overriding) and `coords.json` (GPS distance)
   are downloaded, using the same rules as comma's own timeline. Drives with no
-  data show "n/a" and are left out of engagement statistics.
-- A disengagement is openpilot turning off, except when it stays off for the
+  data say "not measured" and are left out of engagement statistics.
+- A takeover (disengagement) is openpilot turning off, except when it stays off for the
   last 2 minutes of a drive: that's you taking over to park. (comma connect
   counts that one too, so its totals are higher.) When these rules change,
   stored drives are re-measured automatically.
-- The clean streak is the longest distance driven engaged in one go, without
+- The drawn shapes come from GPS, but only the outline is stored: no
+  coordinates, place, or scale. Someone who knows your roads could still
+  recognize one. Drives stored before version 2 get their shape when they're
+  re-measured, up to 150 per sync; until then they show as a straight bar.
+- "7 days" and "30 days" are whole days in your timezone, today included.
+- The longest stretch is the longest distance driven engaged in one go, without
   a disengagement.
 - Each drive's driving model is read from its log (`qlog`), which records the
   model picked on the device (sunnypilot and forks such as BluePilot). When none
   was picked, the default model's name is looked up in the software's public
   GitHub repository, from the exact commit the drive ran. Drives whose log comma
-  doesn't have show "—".
+  doesn't have show no model.
 - With JetLink on (BluePilot), the log also says which model drove each moment.
   A drive counts as the big model's when it drove at least 80% of the engaged
-  time, as the on-device model's when that did, and as "Mixed" otherwise. The
+  time, as the on-device model's when that did, and as both otherwise. The
   miles and disengagements of such a drive are divided over the two models: a
   disengagement belongs to the model that was driving just before it. The log
   can't say why you disengaged, but it does show when JetLink was waiting to
@@ -97,4 +115,12 @@ day.
 pip install -r requirements-dev.txt
 RELOAD=1 python run.py
 pytest
+```
+
+To try it with made-up drives (stored in the database, so use a separate one):
+
+```bash
+export DATABASE_URL=sqlite:///./demo.db
+python -m backend.app.demo
+python run.py
 ```

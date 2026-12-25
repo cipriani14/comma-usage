@@ -1,19 +1,23 @@
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional, List
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from backend.app.metrics import SOURCE_EVENTS
 from backend.app.models import Route
 from backend.app.timeutil import utcnow_naive
 from backend.app.schemas import (
-    AnalyticsSummary, ChartDataPoint, AnalyticsResponse,
-    TripCategoryStats, ModelStats, AchievementBadge, HeatmapCell
+    AnalyticsSummary, AnalyticsResponse,
+    PeriodBar, PreviousPeriod, Record, TripCategoryStats, ModelStats, HeatmapCell
 )
 
 # The clean streak is the longest distance driven engaged without a
 # disengagement (metrics.compute_route_metrics: longest_engaged_miles).
+
+# Shorter "drives" are the device being on while the car is parked or shuffled around.
+PARKED_MILES = 0.1
 
 CATEGORIES = [
     ("city", "City Errands (<10 mi)", 0.0, 10.0),
@@ -26,12 +30,30 @@ def _measured(r: Route) -> bool:
     return r.engagement_source == SOURCE_EVENTS and r.engaged_miles is not None
 
 
-def _user_tz(db: Session) -> ZoneInfo:
+def user_tz(db: Session) -> ZoneInfo:
     from backend.app.sync import get_config_val
     try:
         return ZoneInfo(get_config_val(db, "user_timezone", "UTC") or "UTC")
     except (ZoneInfoNotFoundError, ValueError):
         return ZoneInfo("UTC")
+
+
+def range_start(range_type: str, tz: ZoneInfo) -> Optional[datetime]:
+    """Start (naive UTC) of "7d" or "30d": whole local days, today included."""
+    days = {"7d": 7, "30d": 30}.get(range_type)
+    if days is None:
+        return None
+    today = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+    return (today - timedelta(days=days - 1)).astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def _per_takeover(engaged_miles: float, takeovers: int) -> Optional[float]:
+    return round(engaged_miles / takeovers, 1) if takeovers else None
+
+
+def _jetlink_miles(r: Route) -> float:
+    """Engaged miles driven by JetLink's model."""
+    return (r.engaged_miles or 0.0) * (r.jetlink_engaged_share or 0.0)
 
 
 def _local(dt: datetime, tz: ZoneInfo) -> datetime:
@@ -59,14 +81,9 @@ def get_analytics(
     custom_start: Optional[str] = None,
     custom_end: Optional[str] = None
 ) -> AnalyticsResponse:
-    tz = _user_tz(db)
-    now = utcnow_naive()
-    start_dt = end_dt = None
-    if range_type == "7d":
-        start_dt = now - timedelta(days=7)
-    elif range_type == "30d":
-        start_dt = now - timedelta(days=30)
-    elif range_type == "custom":
+    tz = user_tz(db)
+    start_dt, end_dt = range_start(range_type, tz), None
+    if range_type == "custom":
         start_dt = _parse_bound(custom_start, tz, end=False)
         end_dt = _parse_bound(custom_end, tz, end=True)
 
@@ -96,10 +113,6 @@ def get_analytics(
 
     longest_clean = max((r.longest_engaged_miles or 0.0 for r in measured), default=0.0)
 
-    health = None
-    if measured:
-        health = int(min(100, max(0, round(overall_pct * 0.75 + max(0.0, 100.0 - per_100 * 8.0) * 0.25))))
-
     summary = AnalyticsSummary(
         total_drives=len(routes),
         total_miles=round(total_miles, 2),
@@ -115,11 +128,16 @@ def get_analytics(
         total_disengagements=disengagements,
         disengagements_per_100_miles=round(per_100, 1),
         longest_clean_drive_miles=round(longest_clean, 1),
-        autonomy_health_score=health,
+        miles_per_disengagement=_per_takeover(engaged_miles, disengagements),
+        jetlink_miles=round(sum(_jetlink_miles(r) for r in measured), 2),
+        parked_drives=sum((r.distance or 0.0) < PARKED_MILES for r in routes),
+        previous=build_previous(db, start_dt) if range_type in ("7d", "30d") else None,
         categories=build_categories(routes),
         models=build_model_stats(routes),
         weekly_heatmap=build_weekly_heatmap(routes, tz),
-        achievements=build_achievements_all_time(db),
+        records=build_records(db, tz),
+        lifetime_engaged_miles=round(db.query(func.sum(Route.engaged_miles)).filter(
+            Route.engagement_source == SOURCE_EVENTS).scalar() or 0.0, 1),
         timezone=str(tz.key),
         start_date=_local(routes[0].start_time, tz).strftime("%Y-%m-%d") if routes else (
             _local(start_dt, tz).strftime("%Y-%m-%d") if start_dt else None),
@@ -127,24 +145,60 @@ def get_analytics(
             _local(end_dt, tz).strftime("%Y-%m-%d") if end_dt else None),
     )
 
-    trip_breakdown = []
-    for r in routes:
-        local = _local(r.start_time, tz)
-        is_measured = _measured(r)
-        trip_breakdown.append(ChartDataPoint(
-            route_name=r.route_name,
-            date_str=local.strftime("%b %d, %Y"),
-            time_str=local.strftime("%H:%M"),
-            distance=round(r.distance or 0.0, 2),
-            duration_minutes=round((r.duration or 0.0) / 60.0, 1),
-            engagement_percentage=round(r.engagement_percentage, 1) if is_measured else None,
-            engaged_miles=round(r.engaged_miles, 2) if is_measured else None,
-            override_miles=round(r.override_miles or 0.0, 2) if is_measured else None,
-            disengaged_miles=round(r.disengaged_miles, 2) if is_measured else None,
-            measured=is_measured,
-        ))
+    first = _local(start_dt or routes[0].start_time, tz).date() if start_dt or routes else None
+    last = _local(end_dt, tz).date() if end_dt else datetime.now(tz).date()
+    unit, bars = build_timeline(routes, tz, first, last)
+    return AnalyticsResponse(summary=summary, timeline_unit=unit, timeline=bars)
 
-    return AnalyticsResponse(summary=summary, trip_breakdown=trip_breakdown)
+
+def build_previous(db: Session, start: datetime) -> Optional[PreviousPeriod]:
+    """The same number of days before `start`, to compare with."""
+    length = utcnow_naive() - start
+    rows = [r for r in db.query(Route).filter(Route.start_time >= start - length, Route.start_time < start)
+            if _measured(r)]
+    miles = sum(r.distance or 0.0 for r in rows)
+    if miles < 1:
+        return None
+    engaged = sum(r.engaged_miles or 0.0 for r in rows)
+    return PreviousPeriod(
+        measured_miles=round(miles, 1),
+        engagement_percentage=round(engaged / miles * 100.0, 1),
+        miles_per_disengagement=_per_takeover(engaged, sum(r.disengagement_count or 0 for r in rows)),
+    )
+
+
+def build_timeline(routes: List[Route], tz: ZoneInfo, first: Optional[date], last: date) -> tuple:
+    """Miles by who drove, per day, week (from Monday) or month, without skipping empty ones."""
+    if first is None:
+        return "day", []
+    days = (last - first).days
+    unit = "day" if days <= 45 else "week" if days <= 400 else "month"
+
+    def bucket(d: date) -> date:
+        return d if unit == "day" else d - timedelta(days=d.weekday()) if unit == "week" else d.replace(day=1)
+
+    bars = {}
+    d = bucket(first)
+    while d <= last:
+        bars[d] = PeriodBar(start=d.isoformat())
+        d = bucket(d + timedelta(days={"day": 1, "week": 7, "month": 32}[unit]))
+    for r in routes:
+        bar = bars.setdefault(bucket(_local(r.start_time, tz).date()),
+                              PeriodBar(start=bucket(_local(r.start_time, tz).date()).isoformat()))
+        bar.drives += 1
+        if _measured(r):
+            jetlink = _jetlink_miles(r)
+            bar.jetlink_miles += jetlink
+            bar.comma_miles += (r.engaged_miles or 0.0) - jetlink
+            bar.manual_miles += r.disengaged_miles or 0.0
+            bar.disengagements += r.disengagement_count or 0
+        else:
+            bar.unknown_miles += r.distance or 0.0
+    out = [bars[k] for k in sorted(bars)]
+    for bar in out:
+        for key in ("jetlink_miles", "comma_miles", "manual_miles", "unknown_miles"):
+            setattr(bar, key, round(getattr(bar, key), 2))
+    return unit, out
 
 
 def build_categories(routes: List[Route]) -> dict:
@@ -161,6 +215,7 @@ def build_categories(routes: List[Route]) -> dict:
             engaged_miles=round(eng, 1),
             engagement_percentage=round(eng / m_miles * 100.0, 1) if m_miles > 0 else 0.0,
             measured_count=len(measured),
+            miles_per_disengagement=_per_takeover(eng, sum(r.disengagement_count or 0 for r in measured)),
         )
     return out
 
@@ -191,6 +246,7 @@ def build_model_stats(routes: List[Route]) -> List[ModelStats]:
         measured = [p for p in parts if _measured(p[0])]
         m_miles = sum((r.distance or 0.0) * share for r, share, _, _ in measured)
         disengagements = sum(count for _, _, _, count in measured)
+        engaged_miles = sum((r.engaged_miles or 0.0) * engaged for r, _, engaged, _ in measured)
         has_data = m_miles > 0
         out.append(ModelStats(
             name=name,
@@ -198,9 +254,9 @@ def build_model_stats(routes: List[Route]) -> List[ModelStats]:
             total_miles=round(sum((r.distance or 0.0) * share for r, share, _, _ in parts), 1),
             measured_drives=len(measured),
             measured_miles=round(m_miles, 1),
-            engagement_percentage=round(min(100.0, sum(
-                (r.engaged_miles or 0.0) * engaged for r, _, engaged, _ in measured) / m_miles * 100.0), 1)
-            if has_data else None,
+            engaged_miles=round(engaged_miles, 1),
+            engagement_percentage=round(min(100.0, engaged_miles / m_miles * 100.0), 1) if has_data else None,
+            miles_per_disengagement=_per_takeover(engaged_miles, disengagements),
             disengagements=disengagements if has_data else None,
             disengagements_per_100_miles=round(disengagements / m_miles * 100.0, 1) if has_data else None,
         ))
@@ -230,63 +286,41 @@ def build_weekly_heatmap(routes: List[Route], tz: ZoneInfo = ZoneInfo("UTC")) ->
     ]
 
 
-def build_achievements_all_time(db: Session) -> List[AchievementBadge]:
-    """Badges are based on all measured history, not the selected range."""
-    routes = db.query(Route).filter(Route.engagement_source == SOURCE_EVENTS).all()
-    measured = [r for r in routes if _measured(r)]
-    m_miles = sum(r.distance or 0.0 for r in measured)
-    engaged = sum(r.engaged_miles or 0.0 for r in measured)
-    pct = engaged / m_miles * 100.0 if m_miles > 0 else 0.0
-    clean = max((r.longest_engaged_miles or 0.0 for r in measured), default=0.0)
-    total_drives = db.query(Route).count()
-    return build_achievements(total_drives, engaged, pct, clean)
+def build_records(db: Session, tz: ZoneInfo) -> List[Record]:
+    """Personal bests over every measured drive, not just the selected range."""
+    routes = [r for r in db.query(Route).filter(Route.engagement_source == SOURCE_EVENTS)
+              .order_by(Route.start_time) if _measured(r)]
+    if not routes:
+        return []
 
+    def record(kind: str, value: float, r: Route, linked: bool = True) -> Record:
+        return Record(id=kind, value=round(value, 1), date=_local(r.start_time, tz).date().isoformat(),
+                      route_name=r.route_name if linked else None)
 
-def build_achievements(
-    total_drives: int,
-    engaged_miles: float,
-    overall_eng_pct: float,
-    longest_clean_drive: float
-) -> List[AchievementBadge]:
-    return [
-        AchievementBadge(
-            id="hands_free_pioneer",
-            title="Hands-Free Pioneer",
-            description="Sync your comma device and record your first openpilot trips",
-            icon="zap",
-            unlocked=total_drives >= 1,
-            progress_text=f"{total_drives}/1 trip"
-        ),
-        AchievementBadge(
-            id="century_club",
-            title="Century Club",
-            description="Drive 100+ miles with openpilot engaged",
-            icon="award",
-            unlocked=engaged_miles >= 100.0,
-            progress_text=f"{round(engaged_miles, 1)}/100 mi"
-        ),
-        AchievementBadge(
-            id="highway_cruiser",
-            title="Highway Cruiser",
-            description="Achieve 90%+ overall engagement across all measured trips",
-            icon="shield-check",
-            unlocked=overall_eng_pct >= 90.0,
-            progress_text=f"{round(overall_eng_pct, 1)}%/90%"
-        ),
-        AchievementBadge(
-            id="clean_streak_master",
-            title="Clean Streak Master",
-            description="Complete a 25+ mile drive with no disengagements",
-            icon="sparkles",
-            unlocked=longest_clean_drive >= 25.0,
-            progress_text=f"{round(longest_clean_drive, 1)}/25 mi"
-        ),
-        AchievementBadge(
-            id="road_trip_legend",
-            title="Road Trip Legend",
-            description="Accumulate 500+ miles with openpilot engaged",
-            icon="navigation",
-            unlocked=engaged_miles >= 500.0,
-            progress_text=f"{round(engaged_miles, 1)}/500 mi"
-        ),
-    ]
+    out = []
+    clean = max(routes, key=lambda r: r.longest_engaged_miles or 0.0)
+    if clean.longest_engaged_miles:
+        out.append(record("clean_stretch", clean.longest_engaged_miles, clean))
+    longest = max(routes, key=lambda r: r.distance or 0.0)
+    if longest.distance:
+        out.append(record("longest_drive", longest.distance, longest))
+
+    by_day = {}
+    for r in routes:
+        by_day.setdefault(_local(r.start_time, tz).date(), []).append(r)
+    day = max(by_day.values(), key=lambda rs: sum(r.engaged_miles or 0.0 for r in rs))
+    miles = sum(r.engaged_miles or 0.0 for r in day)
+    if miles:
+        out.append(record("best_day", miles, day[0], linked=False))
+
+    # Drives in a row without a takeover; hops around the block don't count.
+    best, best_end, run = 0, None, 0
+    for r in routes:
+        if (r.distance or 0.0) < 1 or not r.engaged_miles:
+            continue
+        run = 0 if r.disengagement_count else run + 1
+        if run > best:
+            best, best_end = run, r
+    if best_end:
+        out.append(record("clean_run", best, best_end, linked=False))
+    return out

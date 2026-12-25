@@ -1,0 +1,13 @@
+{
+  "name": "Comma usage",
+  "short_name": "Comma usage",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FFCB1F",
+  "theme_color": "#FFCB1F",
+  "icons": [
+    { "src": "/static/icons/icon.svg", "type": "image/svg+xml", "sizes": "any" },
+    { "src": "/static/icons/icon-192.png", "type": "image/png", "sizes": "192x192" },
+    { "src": "/static/icons/icon-512.png", "type": "image/png", "sizes": "512x512", "purpose": "any maskable" }
+  ]
+}

@@ -14,10 +14,11 @@ from sqlalchemy.pool import StaticPool
 from backend.app import comma_api
 from backend.app.comma_api import CommaAPIError, CommaAuthError, CommaClient, jwt_expiry
 from backend.app.database import Base, init_db
+from backend.app.demo import seed_demo_routes
 from backend.app.models import Route
 from backend.app.sync import (
     MODEL_VERSION,
-    seed_demo_routes, get_config_val, set_config_val, sync_routes_from_comma,
+    get_config_val, set_config_val, sync_routes_from_comma,
 )
 
 FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "public_route.json").read_text())
@@ -288,6 +289,21 @@ def test_drives_measured_with_older_rules_are_remeasured(db_session):
     assert client2.info_lookups == []
 
 
+def test_full_measurement_is_kept_when_comma_lost_some_files(db_session):
+    old = datetime(2026, 9, 9, 12, 0)
+    sync_routes_from_comma(db_session, client_factory=FakeClient([route_at(now() - timedelta(days=1), "sep")]))
+    row = db_session.query(Route).one()
+    miles, trace = row.engaged_miles, '{"w":1,"h":0,"p":[],"k":[]}'
+    row.start_time, row.metrics_version, row.trace = old, 1, trace
+    db_session.commit()
+    sync_routes_from_comma(db_session, client_factory=FakeClient([], archive=[route_at(old, "sep")], missing_segments=[3]))
+    row = db_session.query(Route).one()
+    assert (row.engagement_source, row.engaged_miles, row.trace) == ("events", miles, trace)
+    again = FakeClient([], archive=[route_at(old, "sep")])
+    sync_routes_from_comma(db_session, client_factory=again)
+    assert again.info_lookups == []
+
+
 def test_outdated_drive_comma_no_longer_has_is_not_retried(db_session):
     legacy_row(db_session, "gone", datetime(2026, 9, 9, 12, 0), source="events")
     sync_routes_from_comma(db_session, client_factory=FakeClient([]))
@@ -524,6 +540,7 @@ def test_jetlink_drive_is_split_over_its_models(db_session):
     assert (r.jetlink_disengagements, r.small_disengagements, r.waiting_disengagements) == (2, 1, 1)
     assert r.jetlink_engaged_share == pytest.approx(2400 / 3300, abs=0.01)
     assert 0 < r.jetlink_miles_share < 1
+    assert json.loads(r.jetlink_trace)["k"] == "wbb"
 
 
 def test_jetlink_drive_is_read_again_until_all_logs_are_uploaded(db_session):
@@ -571,9 +588,10 @@ def test_migration_adds_columns_and_marks_old_rows_estimated():
 
 
 def test_seed_demo_routes_idempotency(db_session):
-    assert seed_demo_routes(db_session, count=10) == 10
-    assert seed_demo_routes(db_session, count=10) == 0
-    assert db_session.query(Route).count() == 10
+    added = seed_demo_routes(db_session, days=10)
+    assert added > 10
+    assert seed_demo_routes(db_session, days=10) == 0
+    assert db_session.query(Route).count() == added
 
 
 def test_app_config_helpers(db_session):

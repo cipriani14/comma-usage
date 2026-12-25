@@ -135,3 +135,23 @@ def test_longest_engaged_stretch_from_gps():
     route = {**_one_segment_route(60_000), "distance": 0.6}
     row = compute_route_metrics(route, DONGLE, events, coords)
     assert row["longest_engaged_miles"] == pytest.approx(0.3, abs=0.001)
+
+
+def test_real_route_shape_matches_its_metrics():
+    # The fixture has no positions: lay its distances, which restart every segment, out on a road going north.
+    coords, base = {}, 0.0
+    for s, points in sorted(COORDS.items()):
+        coords[s] = [{**p, "lat": 40 + (base + p["dist"]) / 69.1, "lng": -105.0} for p in points]
+        base += points[-1]["dist"]
+    row = compute_route_metrics(ROUTE, DONGLE, EVENTS, coords)
+    trace = json.loads(row["trace"])
+    assert len(trace["k"]) == row["disengagement_count"]  # without the one for parking
+    assert max(trace["w"], trace["h"]) == 1000
+    lengths = [0.0, 0.0]
+    for (x, y, state), (x2, y2, _) in zip(trace["p"], trace["p"][1:]):
+        lengths[state] += ((x2 - x) ** 2 + (y2 - y) ** 2) ** 0.5
+    assert lengths[1] / sum(lengths) == pytest.approx(row["engaged_miles"] / row["distance"], abs=0.02)
+
+
+def test_no_shape_without_gps_or_events():
+    assert compute_route_metrics(ROUTE, DONGLE, EVENTS, {})["trace"] is None
