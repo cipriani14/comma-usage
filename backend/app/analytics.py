@@ -321,6 +321,6 @@ def build_records(db: Session, tz: ZoneInfo) -> List[Record]:
         run = 0 if r.disengagement_count else run + 1
         if run > best:
             best, best_end = run, r
-    if best_end:
+    if best > 1:
         out.append(record("clean_run", best, best_end, linked=False))
     return out

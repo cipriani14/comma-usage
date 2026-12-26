@@ -41,6 +41,7 @@ export const date = d => d.toLocaleDateString(undefined, { month: 'short', day: 
 export function modelName(name) {
   if (!name) return 'Unknown model';
   return name
+    .replace(/^#\d+ (?=\S)/, '')
     .replace(/ \([A-Z][a-z]+ \d{1,2}, \d{4}\)/g, '')
     .replace(/ Model(?= v\d| via JetLink| \+|$)/g, '')
     .replace(/ via JetLink/g, '').replace(/ \(Default\)/g, '').replace(/^Mixed: /, '');

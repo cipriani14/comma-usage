@@ -113,6 +113,11 @@ def test_records_cover_every_measured_drive(db_session):
     assert records["clean_run"].value == 2 and records["clean_run"].route_name is None
 
 
+def test_a_single_clean_drive_is_no_run(db_session):
+    records = get_analytics(db_session, range_type="all").summary.records  # one drive without takeovers
+    assert "clean_run" not in {r.id for r in records}
+
+
 def test_previous_period_and_lifetime(db_session):
     db_session.add(drive(utcnow_naive() - timedelta(days=9), 10.0, 5.0, 2, name="000|before"))
     db_session.commit()
