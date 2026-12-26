@@ -141,7 +141,7 @@ header { display: flex; align-items: center; gap: 10px; padding-block: 16px; }
 .axis { fill: var(--soft); font-size: 13px; font-weight: 600; }
 .fill.comma { fill: var(--comma); } .fill.jet { fill: var(--jet); } .fill.you { fill: var(--you); } .fill.unknown { fill: var(--unknown); }
 .column { outline: none; }
-#timeline:has(.column:hover, .column:focus-visible) .column:not(:hover, :focus-visible) .fill { opacity: .45; }
+#timeline:has(.column[tabindex]:hover, .column:focus-visible) .column:not(:hover, :focus-visible) .fill { opacity: .45; }
 .tip { position: fixed; z-index: 20; pointer-events: none; background: var(--ink); color: var(--page); border-radius: 10px; padding: 9px 13px 7px; font-size: .875rem; line-height: 1.4; max-width: 240px; }
 .tip .key { display: inline-block; width: 12px; height: 4px; border-radius: 2px; margin: 0 7px 3px 0; box-shadow: 0 0 0 1px var(--page); }
 .tip .comma { background: var(--comma); } .tip .jet { background: var(--jet); } .tip .you { background: var(--you); } .tip .unknown { background: var(--unknown); }
@@ -167,7 +167,7 @@ header { display: flex; align-items: center; gap: 10px; padding-block: 16px; }
 .dots i.none { width: 5px; background: var(--rule); }
 
 .band { padding-block: clamp(48px, 7vw, 84px); }
-.lead { max-width: 54ch; margin-top: 12px; font-size: 1.125rem; }
+.lead { text-wrap: pretty; max-width: 54ch; margin-top: 12px; font-size: 1.125rem; }
 .models { background: var(--models); }
 #race { margin-top: 30px; }
 #race li { display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; padding-block: 20px; border-top: 2px solid var(--models-rule); align-items: end; }
@@ -228,13 +228,13 @@ button.record small { text-decoration: underline; text-underline-offset: 3px; }
 .far { grid-area: far; text-align: right; align-self: end; }
 .who { grid-area: who; align-self: start; font-size: .9375rem; line-height: 1.25; color: var(--soft); }
 .strip { display: none; position: relative; height: 30px; }
-#drive-body .strip { display: block; margin-top: 16px; }
+#drive-body .strip { isolation: isolate; display: block; margin-top: 16px; }
 .strip::before { content: ""; position: absolute; inset: 14px 0 auto; height: 3px; background: radial-gradient(circle at 1.5px 1.5px, var(--soft) 1.5px, transparent 1.7px) 0 0 / 7px 3px; }
 .strip i { position: absolute; top: 10px; height: 11px; border-radius: 6px; box-shadow: 0 0 0 2px var(--page); }
 .strip .unknown { background: var(--unknown); }
 .strip svg.icon.hollow { fill: var(--page); stroke: var(--stop); stroke-width: .6; paint-order: normal; overflow: visible; }
 .strip .comma { background: var(--comma); } .strip .jet { background: var(--jet); }
-.strip svg.icon { position: absolute; top: 3px; width: 15px; height: 25px; margin-left: -8px; fill: var(--stop); stroke: var(--page); stroke-width: .28; paint-order: stroke; }
+.strip svg.icon { position: absolute; top: 3px; width: 15px; height: 25px; margin-left: -8px; z-index: 1; transform: scale(var(--size, 1)); fill: var(--stop); stroke: var(--page); stroke-width: .28; paint-order: stroke; }
 .share { display: none; }
 .stops { grid-area: stops; display: flex; align-items: center; justify-content: flex-end; gap: 6px; align-self: end; font-size: 1.125rem; font-variant-numeric: tabular-nums; }
 .stops .icon { width: 10px; height: 17px; fill: var(--stop); stroke: none; }
@@ -312,7 +312,7 @@ dialog::backdrop { background: rgb(12 10 8 / .55); }
   #race .reach { grid-column: 3; text-align: right; align-self: center; }
   #race dl { grid-column: 2 / -1; }
   .drive { grid-template: "map when who strip far share stops" auto / 72px 7.5em 1fr 1.25fr 5em 3.5em 3em; }
-  .drive .strip { display: block; grid-area: strip; }
+  .drive .strip { isolation: isolate; display: block; grid-area: strip; }
 }
 @media (hover: hover) {
   .drive:hover .when b, button.record:hover b { text-decoration: underline; text-decoration-thickness: 2px; text-underline-offset: 3px; }

@@ -11,6 +11,11 @@ function shares(route) {
   return [line('jet', 0, jet), line('comma', jet, on), line('you', on, 1)].filter(({ points: [a, b] }) => b[0] - a[0] > .01);
 }
 
+// Commas close together get smaller, so a cluster stays countable.
+// `room` is the distance a full-size one needs.
+const sizes = (points, room, least) => points.map((a, i) =>
+  Math.max(least, Math.min(1, ...points.filter((_, j) => j !== i).map(b => dist(a, b) / room))));
+
 // Cut the drive into stretches by driver: 'you', 'comma' (on-device model) or 'jet'.
 export function stretches(route) {
   if (!route.trace) return shares(route);
@@ -80,7 +85,8 @@ export function thumb(route, size = 72) {
   for (const { kind, points } of stretches(route)) {
     svg.append(s('path', { class: `road ${kind}`, d: line(points.map(place), 3), 'stroke-width': kind === 'you' ? 1.8 : 4.5 }));
   }
-  for (const k of route.trace.k) { const [x, y] = place(k); svg.append(comma(x, y, 3.4, { class: 'stop' })); }
+  const marks = route.trace.k.map(place), size1 = sizes(marks, 7, .5);
+  marks.forEach(([x, y], i) => svg.append(comma(x, y, 3.4 * size1[i], { class: 'stop' })));
   return svg;
 }
 
@@ -91,6 +97,7 @@ export function strip(route) {
   const parts = stretches(route).map(({ kind, points }) => ({ kind, length: points.slice(1).reduce((sum, q, i) => sum + dist(points[i], q), 0) }));
   const whole = parts.reduce((sum, q) => sum + q.length, 0) || 1;
   let at = 0, marks = 0;
+  const spots = [];
   parts.forEach(({ kind, length }, i) => {
     if (kind !== 'you') box.append(h('i', { class: kind, style: { left: `${at / whole * 100}%`, width: `${length / whole * 100}%` } }));
     at += length;
@@ -100,9 +107,13 @@ export function strip(route) {
       mark.style.left = `${at / whole * 100}%`;
       if (drivers.length === takeovers && drivers[marks] === 'w') mark.classList.add('hollow');
       marks++;
+      spots.push([at / whole, 0]);
       box.append(mark);
     }
   });
+  // The strip is about 320 px wide, a comma 15.
+  const scale = sizes(spots, 15 / 320, .6);
+  box.querySelectorAll('svg').forEach((mark, i) => mark.style.setProperty('--size', scale[i]));
   return box;
 }
 
@@ -155,7 +166,7 @@ export class DriveView {
     const drivers = route.jetlink_trace?.k || '';
     const known = drivers.length === route.trace.k.length;
     const r = weight * .82;
-    // Later takeovers go underneath, so each tail hangs over the next head.
+    const scale = sizes(route.trace.k.map(place), r * 2.2, .55);
     let from = 0;
     this.stops = route.trace.k.map((k, i) => {
       const [x, y] = place(k);
@@ -167,15 +178,16 @@ export class DriveView {
       }
       from = best;
       const el = s('g', { class: `takeover${known && drivers[i] === 'w' ? ' waiting' : ''}` },
-        comma(x, y, r + 2.5, { class: 'casing-fill' }), comma(x, y, r, { class: 'stop' }));
+        comma(x, y, r * scale[i] + 2.5 * scale[i], { class: 'casing-fill' }), comma(x, y, r * scale[i], { class: 'stop' }));
       el.at = best;
+      el.y = y;
       return el;
     });
     const start = all[0], end = all.at(-1);
     this.traveller = s('g', { transform: `translate(${end[0]} ${end[1]})` }, mascot(weight * 1.25));
     svg.append(s('defs', {}, s('mask', { id, maskUnits: 'userSpaceOnUse', x: 0, y: 0, width, height }, this.mask)),
       this.ghost, roads, s('circle', { class: 'start', cx: start[0], cy: start[1], r: weight * .55 }),
-      ...this.stops, this.traveller);
+      ...[...this.stops].sort((a, b) => b.y - a.y), this.traveller);  // tails hang over the comma below
   }
 
   replay() {
