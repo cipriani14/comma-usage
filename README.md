@@ -1,11 +1,12 @@
-# Comma Usage
+# Who Drove?
 
-A dashboard for your openpilot drives that you run yourself. It shows how much
-of your driving comma did, how far it goes between takeovers, and how driving
+**A self-hosted dashboard for your comma drives.** It shows how much of your
+driving comma did, how far it goes between takeovers, and how driving
 models compare. It copies your drives from comma's servers into a database on
 your own machine several times a day.
 
-_A community project, not made by or affiliated with comma.ai._
+_A community project, not made by or affiliated with comma.ai. It used to be
+called Comma Usage, and the repository, container and database still are._
 
 ![The top of the dashboard: how much of your driving comma did, and your latest drive drawn as a line with a comma at every takeover](docs/screenshots/top.webp)
 

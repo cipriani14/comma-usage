@@ -103,7 +103,7 @@ async def security_middleware(request: Request, call_next):
             return _with_headers(Response(
                 status_code=401,
                 content="Authentication required",
-                headers={"WWW-Authenticate": 'Basic realm="Comma Usage", charset="UTF-8"'},
+                headers={"WWW-Authenticate": 'Basic realm="Who Drove?", charset="UTF-8"'},
             ))
 
     if request.method not in SAFE_METHODS and _is_cross_site(request):

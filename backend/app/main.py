@@ -30,7 +30,7 @@ from backend.app.analytics import PARKED_MILES, user_tz, get_analytics, range_st
 from backend.app.security import security_middleware, auth_enabled
 from backend.app.timeutil import utcnow_naive
 
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.1.0"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("comma_app")
@@ -130,7 +130,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="Comma Connect Drive Metrics Tracker",
+    title="Who Drove?",
     description="Analytics and tracking for Comma openpilot drive usage",
     version=APP_VERSION,
     lifespan=lifespan,
