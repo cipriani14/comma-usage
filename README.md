@@ -77,7 +77,9 @@ You need a computer that stays on, with Docker and Docker Compose 2.24 or newer.
    cp .env.example .env
    ```
 
-2. Open `.env` and choose an `APP_PASSWORD`.
+2. Open `.env` and choose an `APP_PASSWORD`. If it contains `$`, `#` or
+   spaces, put it in single quotes, like `APP_PASSWORD='pa$word#1'`. Otherwise
+   Docker Compose may change it and your login will fail.
 
    > [!WARNING]
    > Without a password, anyone who can reach the dashboard can see when and how
