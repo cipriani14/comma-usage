@@ -48,8 +48,8 @@ and uploading its drives there.
 | Other forks | Should work if their drives show up in comma connect. Forks that upload to another server, such as Konik, won't |
 
 Tried it on something else? Please
-[open an issue](https://github.com/cipriani14/who-drove/issues), whether it
-worked or not. Leave out your token, dongle ID and drive names.
+[open an issue](https://github.com/cipriani14/who-drove/issues/new/choose),
+whether it worked or not. Leave out your token, dongle ID and drive names.
 
 ## Try it with made-up drives
 
@@ -196,6 +196,8 @@ export DATABASE_URL=sqlite:///./demo.db
 python -m backend.app.demo
 python run.py
 ```
+
+Want to help? See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
