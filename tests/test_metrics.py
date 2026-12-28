@@ -155,3 +155,30 @@ def test_real_route_shape_matches_its_metrics():
 
 def test_no_shape_without_gps_or_events():
     assert compute_route_metrics(ROUTE, DONGLE, EVENTS, {})["trace"] is None
+
+
+def test_steering_only_is_neither_openpilot_nor_the_driver():
+    # sunnypilot: openpilot 0-20 s, only steering 20-50 s, then the driver. comma's events only show openpilot.
+    events = {0: [_onoff(0, True), _onoff(20_000, False)]}
+    route = {**_one_segment_route(200_000), "distance": 2.0}
+    steering = [(20_000.0, 50_000.0)]
+    for coords in ({}, {0: [{"t": t, "dist": t * 0.01, "lat": 40 + t * 0.01 / 69.1, "lng": -105.0} for t in range(0, 201, 5)]}):
+        row = compute_route_metrics(route, DONGLE, events, coords, steering)
+        assert (row["engaged_miles"], row["steering_miles"], row["disengaged_miles"]) == pytest.approx((0.2, 0.3, 1.5))
+        assert (row["engaged_duration"], row["steering_duration"]) == (20.0, 30.0)
+        # You took over the pedals: still a takeover, and only openpilot's own miles count between them.
+        assert row["disengagement_count"] == 1 and row["longest_engaged_miles"] == pytest.approx(0.2)
+    assert [state for _, _, state in json.loads(row["trace"])["p"]] == [1, 2, 0, 0]
+
+
+def test_openpilot_wins_where_steering_overlaps_it():
+    events = {0: [_onoff(0, True), _onoff(20_000, False), _onoff(50_000, True)]}
+    row = compute_route_metrics(_one_segment_route(60_000), DONGLE, events, {}, [(19_000.0, 51_000.0)])
+    assert (row["engaged_duration"], row["steering_duration"]) == (30.0, 30.0)
+    assert row["disengaged_miles"] == 0.0
+
+
+def test_unknown_steering_is_not_zero():
+    events = {0: [_onoff(0, True)]}
+    assert compute_route_metrics(_one_segment_route(60_000), DONGLE, events, {})["steering_miles"] is None
+    assert compute_route_metrics(_one_segment_route(60_000), DONGLE, events, {}, [])["steering_miles"] == 0.0

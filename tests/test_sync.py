@@ -15,6 +15,7 @@ from backend.app import comma_api
 from backend.app.comma_api import CommaAPIError, CommaAuthError, CommaClient, jwt_expiry
 from backend.app.database import Base, init_db
 from backend.app.demo import seed_demo_routes
+from backend.app.metrics import METRICS_VERSION
 from backend.app.models import Route
 from backend.app.sync import (
     MODEL_VERSION,
@@ -557,6 +558,40 @@ def test_jetlink_drives_measured_by_older_versions_are_read_again(db_session):
     db_session.commit()
     r = jetlink_sync(db_session, [RUNNING_LOG, RUNNING_LOG], start=start)
     assert (r.model_name, r.jetlink_share) == ("Fairy Tale via JetLink", 1.0)
+
+
+STEERING_LOGS = [(FIXTURES / f"sunnypilot_steering_only_{i}.qlog.zst").read_bytes() for i in range(2)]
+
+
+class ManualClient(FakeClient):
+    """comma's events say openpilot was off for the whole drive."""
+
+    def route_file(self, url, segment, name):
+        if name == "events.json":
+            return [{"type": "state", "route_offset_millis": segment * 60_000, "data": {"enabled": False, "state": "disabled"}}]
+        return None
+
+
+def test_steering_only_miles_are_not_the_drivers(db_session):
+    start = now() - timedelta(hours=5)
+    client = ManualClient([route_at(start, "s", n_segments=2)], logs={"s": STEERING_LOGS})
+    sync_routes_from_comma(db_session, client_factory=client)
+    r = db_session.query(Route).one()
+    assert r.engaged_miles == 0 and r.steering_duration == pytest.approx(55, abs=0.3)
+    assert r.steering_miles + r.disengaged_miles == pytest.approx(r.distance, abs=0.002)
+    assert r.metrics_version == METRICS_VERSION
+    assert client.log_requests == [r.route_name]  # measuring and naming the model share one read
+
+
+@pytest.mark.parametrize("first", [CommaAPIError("down"), STEERING_LOGS[:1]])
+def test_steering_only_is_measured_again_when_logs_were_not_there_yet(db_session, first):
+    route = route_at(now() - timedelta(hours=5), "s", n_segments=2)
+    sync_routes_from_comma(db_session, client_factory=ManualClient([route], logs={"s": first}))
+    assert db_session.query(Route).one().metrics_version < METRICS_VERSION
+    sync_routes_from_comma(db_session, client_factory=ManualClient([route], logs={"s": STEERING_LOGS}))
+    db_session.expire_all()
+    r = db_session.query(Route).one()
+    assert r.metrics_version == METRICS_VERSION and r.steering_duration == pytest.approx(55, abs=0.3)
 
 
 def test_jetlink_index_down_is_retried_and_unlisted_models_are_not_guessed(db_session):

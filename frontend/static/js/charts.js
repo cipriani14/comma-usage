@@ -4,6 +4,7 @@ import { miles, percent, plural, localDay, modelName, isJetlink } from './format
 export const DRIVERS = [
   ['jet', 'jetlink_miles', 'JetLink'],
   ['comma', 'comma_miles', 'comma’s own model'],
+  ['steer', 'steering_miles', 'only steering'],
   ['you', 'manual_miles', 'you'],
   ['unknown', 'unknown_miles', 'not measured'],
 ];

@@ -127,6 +127,13 @@ exact name, and names contain a random part, so they can't be guessed. So:
   coordinates, place, or scale. Someone who knows your roads could still
   recognize one. Drives stored before version 2 get their shape when they're
   re-measured, up to 150 per sync; until then they show as a straight bar.
+- sunnypilot and forks such as BluePilot can keep steering while openpilot is
+  off and you're on the pedals (MADS). That is drawn as a thinner green line and
+  counted as "only steering": not as comma's miles, nor as yours. comma's
+  engagement data doesn't tell it apart from you driving, so for drives with
+  MADS on, the app also reads the log of every minute. Going from openpilot to
+  only steering is still a takeover, and only steering doesn't count toward the
+  miles between them. Drives whose log is gone keep those miles as yours.
 - "7 days" and "30 days" are whole days in your timezone, today included.
 - The longest stretch is the longest distance driven engaged in one go, without
   a disengagement.

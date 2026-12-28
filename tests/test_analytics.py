@@ -153,6 +153,13 @@ def test_timeline_splits_jetlink_miles_by_local_day():
     assert (bars[1].jetlink_miles, bars[1].comma_miles, bars[1].manual_miles, bars[1].disengagements) == (6.0, 2.0, 2.0, 3)
 
 
+def test_timeline_keeps_steering_only_apart():
+    r = drive(datetime(2026, 6, 2, 3, 0), 10.0, 5.0, 0)
+    r.steering_miles, r.disengaged_miles = 3.0, 2.0
+    _, [bar] = build_timeline([r], ZoneInfo("UTC"), date(2026, 6, 2), date(2026, 6, 2))
+    assert (bar.comma_miles, bar.steering_miles, bar.manual_miles) == (5.0, 3.0, 2.0)
+
+
 def test_heatmap_and_labels_use_user_timezone(db_session):
     from backend.app.sync import set_config_val
     db_session.query(Route).delete()

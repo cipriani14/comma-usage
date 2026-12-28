@@ -132,6 +132,7 @@ function legend(r) {
   return [
     kinds.has('comma') && item('comma', (r.small_model || r.model_name ? modelName(r.small_model || r.model_name) : 'comma') + vague),
     kinds.has('jet') && item('jet', `JetLink${vague}`),
+    kinds.has('steer') && item('steer', 'only steering'),
     kinds.has('you') && item('you', 'you'),
     kinds.has('unknown') && item('unknown', 'not measured'),
     r.trace && r.disengagement_count > 0 && h('li', {}, icon('comma'), 'takeover'),
@@ -268,6 +269,7 @@ function openDrive(r) {
     ['Distance', `${miles(r.distance)} mi in ${duration(r.duration)}`],
     ok && ['Comma drove', `${miles(r.engaged_miles)} mi${r.distance ? `, ${percent(r.engaged_miles / r.distance * 100)}` : ''}`],
     ok && r.override_miles >= .05 && ['With your help', `${miles(r.override_miles)} mi of those`],
+    ok && r.steering_miles >= .05 && ['Only steering', `${miles(r.steering_miles)} mi, you on the pedals`],
     ok && ['Longest stretch', `${miles(r.longest_engaged_miles)} mi without a takeover`],
     ok && ['Takeovers', String(r.disengagement_count)],
     split && ['On JetLink', String(r.jetlink_disengagements)],

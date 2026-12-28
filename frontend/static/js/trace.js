@@ -8,7 +8,8 @@ function shares(route) {
   const line = (kind, a, b) => ({ kind, points: [[a, 0], [b, 0]] });
   if (route.engaged_miles == null) return [line('unknown', 0, 1)];
   const on = Math.min(1, route.engaged_miles / (route.distance || 1)), jet = on * (route.jetlink_share || 0);
-  return [line('jet', 0, jet), line('comma', jet, on), line('you', on, 1)].filter(({ points: [a, b] }) => b[0] - a[0] > .01);
+  const steer = Math.min(1, on + (route.steering_miles || 0) / (route.distance || 1));
+  return [line('jet', 0, jet), line('comma', jet, on), line('steer', on, steer), line('you', steer, 1)].filter(({ points: [a, b] }) => b[0] - a[0] > .01);
 }
 
 // Commas close together get smaller, so a cluster stays countable.
@@ -16,7 +17,13 @@ function shares(route) {
 const sizes = (points, room, least) => points.map((a, i) =>
   Math.max(least, Math.min(1, ...points.filter((_, j) => j !== i).map(b => dist(a, b) / room))));
 
-// Cut the drive into stretches by driver: 'you', 'comma' (on-device model) or 'jet'.
+// openpilot drove, steering and pedals: turning it off is a takeover.
+const drove = kind => kind === 'comma' || kind === 'jet';
+// Line width, as a part of openpilot's.
+const WIDTH = { you: .36, steer: .5 };
+
+// Cut the drive into stretches by driver: 'you', 'comma' (on-device model), 'jet',
+// or 'steer' (sunnypilot steering, you on the pedals).
 export function stretches(route) {
   if (!route.trace) return shares(route);
   const { p } = route.trace;
@@ -44,7 +51,7 @@ export function stretches(route) {
     for (let k = 0; k + 1 < stops.length; k++) {
       const point = v => { const u = f[i + 1] > f[i] ? (v - f[i]) / (f[i + 1] - f[i]) : 0; return [p[i][0] + (p[i + 1][0] - p[i][0]) * u, p[i][1] + (p[i + 1][1] - p[i][1]) * u]; };
       const mid = (stops[k] + stops[k + 1]) / 2;
-      const kind = !p[i][2] ? 'you' : spans.some(([a, b]) => mid >= a && mid <= b) ? 'jet' : 'comma';
+      const kind = !p[i][2] ? 'you' : p[i][2] === 2 ? 'steer' : spans.some(([a, b]) => mid >= a && mid <= b) ? 'jet' : 'comma';
       add(kind, point(stops[k]), point(stops[k + 1]));
     }
   }
@@ -68,7 +75,7 @@ function line(points, bend = 0) {
 function plainRoad(route, width, height, pad, weight) {
   const y = height / 2, w = width - pad * 2;
   return shares(route).map(({ kind, points: [a, b] }) => s('path', { class: `road ${kind}`, d: `M${pad + w * a[0]} ${y}H${pad + w * b[0]}`,
-    'stroke-width': kind === 'you' ? weight * .3 : weight }));
+    'stroke-width': kind === 'you' ? weight * .3 : weight * (WIDTH[kind] || 1) }));
 }
 
 function layout(route, width, height, pad) {
@@ -83,7 +90,7 @@ export function thumb(route, size = 72) {
   if (!route.trace) { svg.append(...plainRoad(route, size, size, 10, 5)); return svg; }
   const place = layout(route, size, size, 9);
   for (const { kind, points } of stretches(route)) {
-    svg.append(s('path', { class: `road ${kind}`, d: line(points.map(place), 3), 'stroke-width': kind === 'you' ? 1.8 : 4.5 }));
+    svg.append(s('path', { class: `road ${kind}`, d: line(points.map(place), 3), 'stroke-width': kind === 'you' ? 1.8 : 4.5 * (WIDTH[kind] || 1) }));
   }
   const marks = route.trace.k.map(place), size1 = sizes(marks, 7, .5);
   marks.forEach(([x, y], i) => svg.append(comma(x, y, 3.4 * size1[i], { class: 'stop' })));
@@ -102,7 +109,7 @@ export function strip(route) {
     if (kind !== 'you') box.append(h('i', { class: kind, style: { left: `${at / whole * 100}%`, width: `${length / whole * 100}%` } }));
     at += length;
     // The last handover may be you parking, which isn't a takeover.
-    if (kind !== 'you' && parts[i + 1]?.kind === 'you' && marks < takeovers) {
+    if (drove(kind) && parts[i + 1] && !drove(parts[i + 1].kind) && marks < takeovers) {
       const mark = icon('comma');
       mark.style.left = `${at / whole * 100}%`;
       if (drivers.length === takeovers && drivers[marks] === 'w') mark.classList.add('hollow');
@@ -154,8 +161,8 @@ export class DriveView {
     const roads = s('g', {});
     for (const { kind, points } of stretches(route)) {
       const d = line(points.map(place), bend);
-      if (kind !== 'you') roads.append(s('path', { class: 'casing', d, 'stroke-width': weight + 5 }));
-      roads.append(s('path', { class: `road ${kind}`, d, 'stroke-width': kind === 'you' ? weight * .36 : weight }));
+      if (kind !== 'you') roads.append(s('path', { class: 'casing', d, 'stroke-width': weight * (WIDTH[kind] || 1) + 5 }));
+      roads.append(s('path', { class: `road ${kind}`, d, 'stroke-width': weight * (WIDTH[kind] || 1) }));
     }
     this.ghost = s('path', { class: 'ghost', d: line(all, bend), 'stroke-width': weight * .36 });
     this.roads = roads;
