@@ -1,7 +1,11 @@
 # Comma Usage
 
-Self-hosted dashboard for comma / openpilot drive metrics. It syncs routes from
-the Comma Connect API daily into a local SQLite database.
+A dashboard for your openpilot drives that you run yourself. It shows how much
+of your driving comma did, how far it goes between takeovers, and how driving
+models compare. It copies your drives from comma's servers into a database on
+your own machine several times a day.
+
+_A community project, not made by or affiliated with comma.ai._
 
 ![The top of the dashboard: how much of your driving comma did, and your latest drive drawn as a line with a comma at every takeover](docs/screenshots/top.webp)
 
@@ -29,14 +33,71 @@ _Screenshots use made-up data._
 - The dashboard follows your device's light or dark mode, and can be added to
   a phone's home screen.
 
-## Running on Unraid (Docker Compose)
+## What it works with
 
-1. Copy `.env.example` to `.env` and set at least `APP_PASSWORD`.
-2. `docker compose up -d --build`
-3. Open `http://<server>:8492`. Your browser will ask for `APP_USERNAME` / `APP_PASSWORD`.
+Your drives come from comma's servers, the same ones comma connect uses, and
+not from the car directly. So your device needs to be paired with comma connect
+and uploading its drives there.
 
-The container starts as root only long enough to give `./data` to
-`PUID:PGID` (Unraid defaults 99:100), then runs the app as that user.
+| Software | Status |
+|---|---|
+| BluePilot | In daily use |
+| sunnypilot | Should work, not tested yet |
+| openpilot | Should work, not tested yet. It doesn't name its driving model, so the dashboard shows the branch and version instead, such as "Default (release 1a2b3c4)" |
+| Other forks | Should work if their drives show up in comma connect. Forks that upload to another server, such as Konik, won't |
+
+Tried it on something else? Please
+[open an issue](https://github.com/cipriani14/comma-usage/issues), whether it
+worked or not. Leave out your token, dongle ID and drive names.
+
+## Try it with made-up drives
+
+You need Docker, but no comma device or token:
+
+```bash
+git clone https://github.com/cipriani14/comma-usage.git
+cd comma-usage
+docker build -t comma-usage .
+docker run --rm -p 127.0.0.1:8492:8000 -e DATABASE_URL=sqlite:////tmp/demo.db \
+  comma-usage sh -c "python -m backend.app.demo && python run.py"
+```
+
+Open <http://localhost:8492>. Ctrl+C stops it and removes the made-up drives.
+
+## Setting it up
+
+You need a computer that stays on, with Docker and Docker Compose 2.24 or newer.
+
+1. Get the code and make your settings file:
+
+   ```bash
+   git clone https://github.com/cipriani14/comma-usage.git
+   cd comma-usage
+   cp .env.example .env
+   ```
+
+2. Open `.env` and choose an `APP_PASSWORD`.
+
+   > [!WARNING]
+   > Without a password, anyone who can reach the dashboard can see when and how
+   > you drive, and change its settings. Never put it on the internet that way.
+   > See [Security notes](#security-notes).
+
+3. In `docker-compose.yml`, set `TZ` to your timezone. On Linux, also set `PUID`
+   and `PGID` to your own user (the `id` command shows them). Unraid users can
+   leave those as they are.
+4. Start it with `docker compose up -d --build`.
+5. Open `http://<your server>:8492` and log in (the username is `admin`).
+6. Get a token at [jwt.comma.ai](https://jwt.comma.ai), signed in with the
+   account your device is paired to. Paste it under Settings and save. The first
+   sync starts by itself.
+
+comma only lists about the last 3 days of drives, so your history starts small
+and grows from there. To fetch older drives that are still on the device, switch
+the car on, wait a minute, and sync.
+
+To update: `git pull`, then `docker compose up -d --build`. Your drives and
+settings are in `data/` and stay as they are.
 
 ## How syncing works
 
@@ -100,8 +161,9 @@ day.
 ## Security notes
 
 - **Set `APP_PASSWORD`.** Without it, anyone who can reach port 8492 can read
-  your driving history and change the stored Comma token. The app logs a
-  warning at startup when it is unset.
+  your driving history (when you drive, how far, and the shape of each route)
+  and change the stored comma token. The token itself is never shown. The app
+  logs a warning at startup when no password is set.
 - Login uses HTTP Basic auth, which is only as private as the connection. On
   your LAN that is usually fine; to reach it from outside, put it behind a
   reverse proxy with HTTPS (and set `BEHIND_PROXY=1`) or a VPN such as
@@ -117,10 +179,14 @@ RELOAD=1 python run.py
 pytest
 ```
 
-To try it with made-up drives (stored in the database, so use a separate one):
+For made-up drives without Docker, use a separate database:
 
 ```bash
 export DATABASE_URL=sqlite:///./demo.db
 python -m backend.app.demo
 python run.py
 ```
+
+## License
+
+[MIT](LICENSE). The Overpass font has [its own license](frontend/static/fonts/LICENSE-overpass).
