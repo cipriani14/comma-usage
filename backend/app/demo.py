@@ -78,11 +78,20 @@ def _drive(rng: random.Random, name: str, start: datetime, index: int, days_ago:
         stretches.append((pos, end))
         takeovers.append(end)
         pos = end + rng.uniform(.08, .5 if miles < 25 else 1.2) / miles
+    # Now and then only the steering was on instead.
+    steering = []
+    if index % 4 == 0 and len(takeovers) > 1:
+        steering.append(stretches.pop(1))
+        takeovers.pop(1)
+
+    def driver_at(t: float) -> int:
+        at = t / 1000 / seconds
+        return 1 if any(a <= at < b for a, b in stretches) else 2 if any(a <= at < b for a, b in steering) else 0
 
     coords = {0: [{"t": m / miles * seconds, "lat": 40 + y / 69, "lng": -100 + x / 52.9} for x, y, m in path]}
-    trace = build_trace(coords, lambda t: any(a <= t / 1000 / seconds < b for a, b in stretches),
-                        [k * seconds * 1000 for k in takeovers])
+    trace = build_trace(coords, driver_at, [k * seconds * 1000 for k in takeovers])
     engaged = sum(b - a for a, b in stretches)
+    steered = sum(b - a for a, b in steering)
     longest = max((b - a for a, b in stretches), default=0.0)
     row = Route(
         route_name=f"{DEMO_DONGLE_ID}|{index:08x}--{rng.getrandbits(40):010x}", dongle_id=DEMO_DONGLE_ID,
@@ -91,7 +100,8 @@ def _drive(rng: random.Random, name: str, start: datetime, index: int, days_ago:
         engaged_duration=round(seconds * engaged, 1), override_duration=round(seconds * engaged * .04, 1),
         engagement_percentage=round(engaged * 100, 1),
         engaged_miles=round(miles * engaged, 2), override_miles=round(miles * engaged * .04, 2),
-        disengaged_miles=round(miles * (1 - engaged), 2), disengagement_count=len(takeovers),
+        steering_duration=round(seconds * steered, 1), steering_miles=round(miles * steered, 2),
+        disengaged_miles=round(miles * (1 - engaged - steered), 2), disengagement_count=len(takeovers),
         longest_engaged_miles=round(miles * longest, 2), metrics_version=METRICS_VERSION,
         engagement_source=SOURCE_EVENTS, trace=json.dumps(trace) if trace else None,
         segment_count=int(seconds // 60) + 1, segments_measured=int(seconds // 60) + 1,

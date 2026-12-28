@@ -60,6 +60,8 @@ _MIGRATIONS = [
     ("routes", "waiting_disengagements", "INTEGER"),
     ("routes", "trace", "TEXT"),
     ("routes", "jetlink_trace", "TEXT"),
+    ("routes", "steering_duration", "FLOAT"),
+    ("routes", "steering_miles", "FLOAT"),
 ]
 
 

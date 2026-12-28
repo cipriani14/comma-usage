@@ -27,6 +27,8 @@ class RouteBase(BaseModel):
     engagement_percentage: Optional[float] = None
     engaged_miles: Optional[float] = None
     override_miles: Optional[float] = None
+    steering_duration: Optional[float] = None  # only sunnypilot's steering on; null if unknown
+    steering_miles: Optional[float] = None
     disengaged_miles: Optional[float] = None
     disengagement_count: Optional[int] = None
     engagement_source: str = "none"
@@ -95,6 +97,7 @@ class PeriodBar(BaseModel):
     drives: int = 0
     jetlink_miles: float = 0.0
     comma_miles: float = 0.0    # openpilot with the on-device model
+    steering_miles: float = 0.0  # only sunnypilot's steering
     manual_miles: float = 0.0
     unknown_miles: float = 0.0  # no engagement data
     disengagements: int = 0
@@ -118,6 +121,7 @@ class AnalyticsSummary(BaseModel):
     measured_miles: float = 0.0
     engaged_miles: float
     override_miles: float = 0.0
+    steering_miles: float = 0.0  # only sunnypilot's steering on; in neither of the others
     disengaged_miles: float
     overall_engagement_percentage: float   # by distance
     time_engagement_percentage: float = 0.0  # by time

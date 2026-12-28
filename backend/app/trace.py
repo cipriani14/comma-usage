@@ -6,7 +6,8 @@ location: points are integers in a box whose longest side is SIZE, north up.
 Neither where the drive was nor how large the box is can be read back.
 
   {"w": 1000, "h": 412,
-   "p": [[x, y, state], ...],   # state from this point to the next: 0 you, 1 openpilot
+   "p": [[x, y, state], ...],   # state from this point to the next: 0 you, 1 openpilot,
+                                # 2 only sunnypilot's steering
    "k": [[x, y], ...]}          # takeovers, in order
 """
 import math
@@ -86,7 +87,7 @@ def _at(points: List[Point], t: float) -> Point:
     return points[-1]
 
 
-def build_trace(coords_by_segment: Dict[int, Optional[list]], engaged_at: Callable[[float], bool],
+def build_trace(coords_by_segment: Dict[int, Optional[list]], driver_at: Callable[[float], int],
                 takeovers_ms: List[float]) -> Optional[Dict[str, Any]]:
     """None when there is nothing to draw: no GPS, or the car barely moved."""
     points = _positions(coords_by_segment)
@@ -99,9 +100,9 @@ def build_trace(coords_by_segment: Dict[int, Optional[list]], engaged_at: Callab
         return None
 
     # Stretches driven by the same party; neighbours share their border point.
-    runs: List[Tuple[bool, List[Point]]] = []
+    runs: List[Tuple[int, List[Point]]] = []
     for a, b in zip(points, points[1:]):
-        state = engaged_at(a[2])
+        state = int(driver_at(a[2]))
         if runs and runs[-1][0] == state:
             runs[-1][1].append(b)
         else:
@@ -117,8 +118,8 @@ def build_trace(coords_by_segment: Dict[int, Optional[list]], engaged_at: Callab
     def place(p: Point) -> List[int]:
         return [round((p[0] - left) / span * SIZE), round((p[1] - top) / span * SIZE)]
 
-    path = [place(p) + [int(state)] for state, run in simple for p in run[:-1]]
-    path.append(place(points[-1]) + [int(runs[-1][0])])
+    path = [place(p) + [state] for state, run in simple for p in run[:-1]]
+    path.append(place(points[-1]) + [runs[-1][0]])
     return {
         "w": round(width / span * SIZE), "h": round(height / span * SIZE),
         "p": path, "k": [place(_at(points, t)) for t in takeovers_ms],
