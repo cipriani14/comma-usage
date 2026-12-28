@@ -6,7 +6,7 @@ models compare. It copies your drives from comma's servers into a database on
 your own machine several times a day.
 
 _A community project, not made by or affiliated with comma.ai. It used to be
-called Comma Usage, and the repository, container and database still are._
+called Comma Usage, and the container and database still are._
 
 ![The top of the dashboard: how much of your driving comma did, and your latest drive drawn as a line with a comma at every takeover](docs/screenshots/top.webp)
 
@@ -48,7 +48,7 @@ and uploading its drives there.
 | Other forks | Should work if their drives show up in comma connect. Forks that upload to another server, such as Konik, won't |
 
 Tried it on something else? Please
-[open an issue](https://github.com/cipriani14/comma-usage/issues), whether it
+[open an issue](https://github.com/cipriani14/who-drove/issues), whether it
 worked or not. Leave out your token, dongle ID and drive names.
 
 ## Try it with made-up drives
@@ -56,11 +56,11 @@ worked or not. Leave out your token, dongle ID and drive names.
 You need Docker, but no comma device or token:
 
 ```bash
-git clone https://github.com/cipriani14/comma-usage.git
-cd comma-usage
-docker build -t comma-usage .
+git clone https://github.com/cipriani14/who-drove.git
+cd who-drove
+docker build -t who-drove .
 docker run --rm -p 127.0.0.1:8492:8000 -e DATABASE_URL=sqlite:////tmp/demo.db \
-  comma-usage sh -c "python -m backend.app.demo && python run.py"
+  who-drove sh -c "python -m backend.app.demo && python run.py"
 ```
 
 Open <http://localhost:8492>. Ctrl+C stops it and removes the made-up drives.
@@ -72,8 +72,8 @@ You need a computer that stays on, with Docker and Docker Compose 2.24 or newer.
 1. Get the code and make your settings file:
 
    ```bash
-   git clone https://github.com/cipriani14/comma-usage.git
-   cd comma-usage
+   git clone https://github.com/cipriani14/who-drove.git
+   cd who-drove
    cp .env.example .env
    ```
 
