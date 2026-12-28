@@ -20,7 +20,8 @@ import json
 import logging
 import os
 import threading
-from concurrent.futures import ThreadPoolExecutor
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -30,12 +31,12 @@ from sqlalchemy.orm import Session
 
 from backend.app.comma_api import CommaAPIError, CommaAuthError, CommaClient, jwt_expiry
 from backend.app.drivelog import (
-    JETLINK_INDEX_URL, DriveSoftware, LogFormatError, ModelUsage, default_model_urls,
-    parse_default_model, parse_jetlink_index, read_drive_software,
+    JETLINK_INDEX_URL, DriveSoftware, LogFormatError, ModelUsage, SteeringOnly, default_model_urls,
+    parse_default_model, parse_jetlink_index, read_drive_software, read_samples,
 )
 from backend.app.metrics import (
     METRICS_VERSION, SOURCE_EVENTS, SOURCE_ESTIMATED, SOURCE_NONE, SOURCE_PARTIAL,
-    compute_route_metrics, segment_numbers,
+    compute_route_metrics, route_time_bounds, segment_numbers,
 )
 from backend.app.models import Route, AppConfig
 from backend.app.schemas import is_valid_dongle_id
@@ -160,8 +161,8 @@ def _needs_measuring(existing: Optional[Route], route: Dict[str, Any]) -> bool:
     return existing.segment_count != len(segment_numbers(route))
 
 
-def _measure(client: CommaClient, pool: ThreadPoolExecutor, route: Dict[str, Any],
-             dongle_id: str) -> Optional[Dict[str, Any]]:
+def _measure(client: CommaClient, pool: ThreadPoolExecutor, logs: "_LogReader",
+             route: Dict[str, Any], dongle_id: str) -> Optional[Dict[str, Any]]:
     url = route.get("url")
     segments = segment_numbers(route)
     jobs = {
@@ -170,7 +171,21 @@ def _measure(client: CommaClient, pool: ThreadPoolExecutor, route: Dict[str, Any
     }
     events = {s: jobs[(s, "events")].result() for s in segments}
     coords = {s: jobs[(s, "coords")].result() for s in segments}
-    return compute_route_metrics(route, dongle_id, events, coords)
+    steering, again = None, False
+    if any(e is not None for e in events.values()):
+        try:
+            read = logs.get(route["fullname"]).result()
+            steering = read.steering
+            start, _ = route_time_bounds(route)
+            recent = start is not None and start / 1000 > time.time() - LOG_UPLOAD_DAYS * 86400
+            again = recent and steering is not None and read.segments < len(segments)
+        except CommaAPIError as e:
+            logger.warning("Could not read when only steering was on this time: %s", e)
+            again = True
+    row = compute_route_metrics(route, dongle_id, events, coords, steering)
+    if row and again:
+        row["metrics_version"] = METRICS_VERSION - 1  # so the next sync measures it again
+    return row
 
 
 def _load_unavailable(db: Session) -> set:
@@ -238,6 +253,7 @@ def _run_sync(db: Session, client_factory: Callable[[str], CommaClient]) -> Sync
     try:
         with client_factory(token) as client, \
                 ThreadPoolExecutor(max_workers=max(1, FILE_WORKERS)) as pool:
+            logs = _LogReader(client, pool)
             account_dongles = _account_dongles(client)
             dongle_id = get_config_val(db, "dongle_id")
             if not is_valid_dongle_id(dongle_id) or dongle_id == DEMO_DONGLE_ID:
@@ -306,7 +322,7 @@ def _run_sync(db: Session, client_factory: Callable[[str], CommaClient]) -> Sync
             todo.sort(key=lambda t: t[0].get("start_time_utc_millis") or 0)
 
             for route, existing in todo:
-                _measure_and_save(client, pool, route, existing, dongle_id, writer)
+                _measure_and_save(client, pool, logs, route, existing, dongle_id, writer)
                 progress.routes_done += 1
 
             recovered = 0
@@ -315,7 +331,7 @@ def _run_sync(db: Session, client_factory: Callable[[str], CommaClient]) -> Sync
                     info = client.route_info(name)
                 except ValueError:  # not a valid comma route name
                     info = None
-                if info is not None and _measure_and_save(client, pool, info, existing, dongle_id, writer):
+                if info is not None and _measure_and_save(client, pool, logs, info, existing, dongle_id, writer):
                     recovered += existing is None
                 else:  # comma doesn't have it, or has nothing measurable
                     if existing is None:
@@ -342,7 +358,7 @@ def _run_sync(db: Session, client_factory: Callable[[str], CommaClient]) -> Sync
 
             # 4. The driving model of each drive, from its log.
             progress.phase = "reading models"
-            waiting = _read_models(db, client, pool, dongle_id, now)
+            waiting = _read_models(db, client, logs, dongle_id, now)
             if waiting:
                 notes.append(f"{waiting} more drives will have their model read on the next sync")
 
@@ -371,10 +387,10 @@ def _run_sync(db: Session, client_factory: Callable[[str], CommaClient]) -> Sync
     return SyncResult(True, msg, added=writer.added, updated=writer.updated)
 
 
-def _measure_and_save(client: CommaClient, pool: ThreadPoolExecutor, route: Dict[str, Any],
-                      existing: Optional[Route], dongle_id: str, writer: _Writer) -> bool:
+def _measure_and_save(client: CommaClient, pool: ThreadPoolExecutor, logs: "_LogReader",
+                      route: Dict[str, Any], existing: Optional[Route], dongle_id: str, writer: _Writer) -> bool:
     try:
-        row = _measure(client, pool, route, dongle_id)
+        row = _measure(client, pool, logs, route, dongle_id)
     except (TypeError, ValueError, OverflowError) as e:
         logger.warning("Skipping malformed route %s: %s", route.get("fullname"), e)
         return False
@@ -411,6 +427,7 @@ def _software_label(software: DriveSoftware) -> str:
 class _DriveLogs:
     software: Optional[DriveSoftware] = None
     usage: Optional[ModelUsage] = None  # only for drives with JetLink on
+    steering: Optional[List[Tuple[float, float]]] = None  # SteeringOnly.stretches; None if it can't
     segments: int = 0                   # logs uploaded so far
     unreadable: bool = False
 
@@ -429,22 +446,42 @@ def _fetch_drive_logs(client: CommaClient, name: str) -> _DriveLogs:
         logger.warning("Could not read the model of a drive: %s", e)
         out.unreadable = True
         return out
-    if out.software.jetlink:
-        # The big model joins and leaves during a drive, so every segment counts.
-        out.usage = ModelUsage()
+    if out.software.jetlink or out.software.mads:
+        # The big model, or only steering, joins and leaves during a drive, so every segment counts.
+        out.usage = ModelUsage() if out.software.jetlink else None
+        steering = SteeringOnly()
         for i, url in enumerate(urls):
             if i:
                 raw = client.log_file(url)
             try:
-                if raw is None:
-                    out.usage.skip_log()
-                else:
-                    out.usage.add_log(raw)
+                samples = None if raw is None else read_samples(raw)
             except LogFormatError as e:
                 logger.warning("Skipping an unreadable log segment: %s", e)
+                samples = None
+            if samples is not None:
+                steering.add_samples(samples)
+            if out.usage and samples is None:
                 out.usage.skip_log()
-        out.usage.finish()
+            elif out.usage:
+                out.usage.add_samples(samples)
+        if out.usage:
+            out.usage.finish()
+        if out.software.mads:
+            out.steering = steering.stretches()
     return out
+
+
+class _LogReader:
+    """Reads each drive's logs at most once per sync: both measuring and models need them."""
+
+    def __init__(self, client: CommaClient, pool: ThreadPoolExecutor):
+        self._client, self._pool = client, pool
+        self._jobs: Dict[str, Future] = {}
+
+    def get(self, name: str) -> Future:
+        if name not in self._jobs:
+            self._jobs[name] = self._pool.submit(_fetch_drive_logs, self._client, name)
+        return self._jobs[name]
 
 
 class _ModelNames:
@@ -500,7 +537,7 @@ def _store_split(route: Route, usage: ModelUsage):
     route.jetlink_trace = json.dumps(trace, separators=(",", ":")) if trace else None
 
 
-def _read_models(db: Session, client: CommaClient, pool: ThreadPoolExecutor,
+def _read_models(db: Session, client: CommaClient, logs_of: "_LogReader",
                  dongle_id: str, now: datetime) -> int:
     """Fill in the model of drives that don't have one yet, newest first.
     Returns how many are left for the next sync."""
@@ -512,7 +549,7 @@ def _read_models(db: Session, client: CommaClient, pool: ThreadPoolExecutor,
     routes = query.order_by(Route.start_time.desc()).limit(MAX_LOOKUPS_PER_SYNC).all()
     progress.routes_total += len(routes)
     names = _ModelNames(client)
-    jobs = [pool.submit(_fetch_drive_logs, client, r.route_name) for r in routes]
+    jobs = [logs_of.get(r.route_name) for r in routes]
 
     for route, job in zip(routes, jobs):
         try:

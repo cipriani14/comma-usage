@@ -13,6 +13,9 @@ modelDataV2BP.acceleratorState says which of the two drove each frame.
 (drivingModelData.big does too, but BluePilot only fills it in while the
 on-device model is the default, not a picked one.)
 
+sunnypilot can also steer while openpilot itself is off (MADS). comma's API
+doesn't tell: its `enabled` is only openpilot's. selfdriveStateSP.mads does.
+
 Logs are Cap'n Proto messages. Only a few fields are needed, so they are read
 directly instead of depending on the full cereal schema. Field positions
 follow from cereal/log.capnp; they never change, since that would break
@@ -23,6 +26,7 @@ reading old logs:
   DrivingModelData (tag 126): big = bit 128
   ModelDataV2BP (tag 135, BluePilot): acceleratorState = u16 at byte 0 (2 = running,
     5 = ready: waiting for a stop or a disengagement to take over)
+  SelfdriveStateSP (tag 105, sunnypilot): mads = pointer 0, with active = bit 17
   CarState (tag 21): vEgo = f32 at byte 0, in m/s
   Map:      entries = pointer 0, a list of {key = pointer 0, value = pointer 1}
 """
@@ -43,9 +47,13 @@ JETLINK_PARAM = "JetlinkLink"                          # 0 off, 1 USB, 2 iOS
 JETLINK_SPEC_PARAM = "JetlinkSpec"                     # the big model last built
 BIG_MODEL_PARAM = "ModelManager_ActiveBundleChestnut"  # the big model picked
 JETLINK_INDEX_URL = "https://raw.githubusercontent.com/zoompilot/jetlink-model-index/main/index/v1.json"
+MADS_PARAM = "Mads"                                    # sunnypilot's steering-only assistance: 1 on
+TAG_INIT_DATA, TAG_MADS = 0, 105
 TAG_CAR_STATE, TAG_DRIVING_MODEL, TAG_SELFDRIVE_STATE, TAG_JETLINK = 21, 126, 128, 135
 JETLINK_RUNNING, JETLINK_READY = 2, 5
 MAX_LOG_BYTES = 256 * 1024 * 1024
+# Without a sample for this long, nothing is known about the time in between.
+MAX_SAMPLE_GAP_NS = 5_000_000_000
 # initData is well under 1 MB; anything much larger is not a log we understand.
 MAX_MESSAGE_BYTES = 32 * 1024 * 1024
 MAX_SEGMENTS = 512
@@ -65,6 +73,7 @@ class DriveSoftware:
     jetlink: bool = False
     big_model: Optional[str] = None      # the big model picked for JetLink
     big_model_sha: Optional[str] = None  # the big model JetLink had built, which is what runs
+    mads: bool = False                   # sunnypilot may steer while openpilot is off
 
 
 @dataclass
@@ -102,7 +111,9 @@ class ModelUsage:
 
     def add_log(self, raw: bytes):
         """Add the next segment. Raises LogFormatError, adding nothing, if it can't be read."""
-        samples = _read_samples(raw)
+        self.add_samples(read_samples(raw))
+
+    def add_samples(self, samples: List[Tuple[int, int, Any]]):
         # Forks without JetLink's own message only have the flag.
         source = TAG_JETLINK if any(tag == TAG_JETLINK for _, tag, _ in samples) else TAG_DRIVING_MODEL
         for time, tag, value in samples:
@@ -174,6 +185,45 @@ class ModelUsage:
         if self.engaged_frames:
             return self.engaged_big_frames / self.engaged_frames
         return self.big_frames / self.frames if self.frames else None
+
+
+class SteeringOnly:
+    """
+    When sunnypilot steered while openpilot was off, from a drive's logs in order.
+
+    It counts while MADS is active: not when it is only on but paused, such as
+    while braking (if set to), nor while openpilot is engaged as well.
+    """
+
+    def __init__(self):
+        self._start: Optional[int] = None  # of the drive: every segment repeats its initData
+        self._engaged = False
+        self._last: Optional[int] = None   # time of the last sample
+        self._open = False                 # the last stretch is still going
+        self._stretches: List[List[int]] = []
+
+    def add_samples(self, samples: List[Tuple[int, int, Any]]):
+        for time, tag, value in samples:
+            if tag == TAG_INIT_DATA:
+                self._start = time if self._start is None else self._start
+            elif tag == TAG_SELFDRIVE_STATE:
+                self._engaged = value
+            elif tag == TAG_MADS:  # sent right after selfdriveState
+                if self._last is not None and time - self._last > MAX_SAMPLE_GAP_NS:
+                    self._open = False
+                if self._open:
+                    self._stretches[-1][1] = time
+                steering = value and not self._engaged
+                if steering and not self._open:
+                    self._stretches.append([time, time])
+                self._open = steering
+                self._last = time
+
+    def stretches(self) -> List[Tuple[float, float]]:
+        """[from, to] in ms since the start of the drive."""
+        if self._start is None:
+            return []
+        return [((a - self._start) / 1e6, (b - self._start) / 1e6) for a, b in self._stretches]
 
 
 class _Message:
@@ -321,8 +371,8 @@ def _built_model(value: Optional[bytes]) -> Optional[str]:
     return sha if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{64}", sha) else None
 
 
-def _read_samples(raw: bytes) -> List[Tuple[int, int, Any]]:
-    """(time in ns, message tag, value) of the messages ModelUsage needs, from
+def read_samples(raw: bytes) -> List[Tuple[int, int, Any]]:
+    """(time in ns, message tag, value) of the messages ModelUsage and SteeringOnly need, from
     one segment's log. A log cut short counts up to the cut."""
     samples: List[Tuple[int, int, Any]] = []
     try:
@@ -354,6 +404,11 @@ def _read_samples(raw: bytes) -> List[Tuple[int, int, Any]]:
                 samples.append((time, tag, msg.flag(seg, ptrs, 128)))
             elif tag == TAG_JETLINK:
                 samples.append((time, tag, msg.first(seg, ptrs, "<H")))
+            elif tag == TAG_MADS:
+                state = msg.struct(seg, ptrs)
+                samples.append((time, tag, bool(state and state[3]) and msg.flag(state[0], state[2], 17)))
+            elif tag == TAG_INIT_DATA:
+                samples.append((time, tag, None))
     except (struct.error, IndexError, OSError, EOFError, zstandard.ZstdError) as e:
         raise LogFormatError(f"corrupt log ({type(e).__name__})") from e
     return samples
@@ -382,6 +437,7 @@ def read_drive_software(raw: bytes) -> DriveSoftware:
             jetlink=params.get(JETLINK_PARAM, b"").strip() not in (b"", b"0"),
             big_model=_picked_model(params.get(BIG_MODEL_PARAM)),
             big_model_sha=_built_model(params.get(JETLINK_SPEC_PARAM)),
+            mads=params.get(MADS_PARAM, b"").strip() == b"1",
         )
     except (struct.error, IndexError, OSError, EOFError, zstandard.ZstdError) as e:
         raise LogFormatError(f"corrupt log ({type(e).__name__})") from e

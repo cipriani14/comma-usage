@@ -20,7 +20,9 @@ class Route(Base):
     engagement_percentage = Column(Float, nullable=True)  # engaged_duration / duration * 100
     engaged_miles = Column(Float, nullable=True)          # miles with openpilot enabled (incl. overriding)
     override_miles = Column(Float, nullable=True)         # miles of that spent overriding
-    disengaged_miles = Column(Float, nullable=True)       # miles driven with openpilot off
+    steering_duration = Column(Float, nullable=True)      # s with only sunnypilot's steering on; NULL if unknown
+    steering_miles = Column(Float, nullable=True)         # miles of that
+    disengaged_miles = Column(Float, nullable=True)       # miles driven with neither
     disengagement_count = Column(Integer, nullable=True)  # engaged -> disengaged transitions
 
     # Where the engagement numbers came from: events | partial | none | estimated

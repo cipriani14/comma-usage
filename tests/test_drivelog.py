@@ -1,6 +1,6 @@
 """
 The qlog fixtures are synthetic: BluePilot 7.1's initData schema and model
-bundle, written by the official Cap'n Proto encoder, spanning several segments.
+bundle (for steering_only, sunnypilot's schemas of December 2026), written by the official Cap'n Proto encoder, spanning several segments.
 """
 import bz2
 from pathlib import Path
@@ -13,7 +13,7 @@ from backend.app import comma_api
 from backend.app.comma_api import CommaAPIError, CommaClient
 from backend.app.drivelog import (
     DriveSoftware, LogFormatError, default_model_urls, parse_default_model, parse_jetlink_index,
-    read_drive_software, ModelUsage,
+    read_drive_software, read_samples, ModelUsage, SteeringOnly,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -104,6 +104,28 @@ def test_damaged_logs_never_crash_usage():
                 read_model_usage(zstandard.compress(data, 1))
             except LogFormatError:
                 pass
+
+
+STEERING = [(FIXTURES / f"sunnypilot_steering_only_{i}.qlog.zst").read_bytes() for i in range(2)]
+
+
+def steering_stretches(*logs):
+    steering = SteeringOnly()
+    for log in logs:
+        steering.add_samples(read_samples(log))
+    return [(round(a / 1000), round(b / 1000)) for a, b in steering.stretches()]
+
+
+def test_steering_only_from_sunnypilot_logs():
+    # openpilot 10-40 s; steering stays on until 100 s, but is paused at 70-75 s.
+    assert read_drive_software(STEERING[0]).mads and not read_drive_software(DEFAULT).mads
+    assert steering_stretches(*STEERING) == [(40, 70), (75, 100)]
+
+
+def test_steering_only_with_a_segment_missing():
+    assert steering_stretches(STEERING[0]) == [(40, 60)]
+    assert steering_stretches(STEERING[1]) == [(60, 70), (75, 100)]  # still timed from the drive's start
+    assert steering_stretches(SPLIT[0]) == []  # no MADS in this log
 
 
 def test_jetlink_index_parsing():

@@ -102,6 +102,7 @@ def get_analytics(
     m_duration = sum(r.duration or 0.0 for r in measured)
     engaged_miles = sum(r.engaged_miles or 0.0 for r in measured)
     override_miles = sum(r.override_miles or 0.0 for r in measured)
+    steering_miles = sum(r.steering_miles or 0.0 for r in measured)
     disengaged_miles = sum(r.disengaged_miles or 0.0 for r in measured)
     engaged_sec = sum(r.engaged_duration or 0.0 for r in measured)
     disengagements = sum(r.disengagement_count or 0 for r in measured)
@@ -121,6 +122,7 @@ def get_analytics(
         measured_miles=round(m_miles, 2),
         engaged_miles=round(engaged_miles, 2),
         override_miles=round(override_miles, 2),
+        steering_miles=round(steering_miles, 2),
         disengaged_miles=round(disengaged_miles, 2),
         overall_engagement_percentage=round(overall_pct, 1),
         time_engagement_percentage=round(time_pct, 1),
@@ -190,13 +192,14 @@ def build_timeline(routes: List[Route], tz: ZoneInfo, first: Optional[date], las
             jetlink = _jetlink_miles(r)
             bar.jetlink_miles += jetlink
             bar.comma_miles += (r.engaged_miles or 0.0) - jetlink
+            bar.steering_miles += r.steering_miles or 0.0
             bar.manual_miles += r.disengaged_miles or 0.0
             bar.disengagements += r.disengagement_count or 0
         else:
             bar.unknown_miles += r.distance or 0.0
     out = [bars[k] for k in sorted(bars)]
     for bar in out:
-        for key in ("jetlink_miles", "comma_miles", "manual_miles", "unknown_miles"):
+        for key in ("jetlink_miles", "comma_miles", "steering_miles", "manual_miles", "unknown_miles"):
             setattr(bar, key, round(getattr(bar, key), 2))
     return unit, out
 
