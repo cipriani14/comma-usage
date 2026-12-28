@@ -20,7 +20,7 @@ from backend.app.comma_api import jwt_expiry
 
 logger = logging.getLogger("comma_notify")
 
-TITLE = "Comma Usage"
+TITLE = "Who Drove?"
 TOKEN_WARNING_DAYS = int(os.getenv("NOTIFY_TOKEN_DAYS", "14"))
 # comma only lists ~3 days of drives: alert well before anything is missed.
 STALE_SYNC_HOURS = int(os.getenv("NOTIFY_STALE_HOURS", "36"))

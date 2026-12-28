@@ -56,7 +56,7 @@ def test_sync_error_alert_formats(monkeypatch, sent, db_session):
 def test_generic_webhook_json(monkeypatch, sent):
     monkeypatch.setenv("NOTIFY_URL", "https://example.com/hook")
     assert notify.send("hello")
-    assert sent[0][1]["json"] == {"title": "Comma Usage", "message": "hello"}
+    assert sent[0][1]["json"] == {"title": "Who Drove?", "message": "hello"}
 
 
 def test_non_http_url_ignored(monkeypatch, sent):

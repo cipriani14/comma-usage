@@ -8,7 +8,7 @@ if __name__ == "__main__":
     host = os.getenv("HOST", "127.0.0.1")
     # Auto-reload is for local development only; enable it with RELOAD=1.
     reload = os.getenv("RELOAD") == "1"
-    print(f"Starting Comma Connect Drive Metrics Tracker on http://{host}:{port}")
+    print(f"Starting Who Drove? on http://{host}:{port}")
     uvicorn.run(
         "backend.app.main:app",
         host=host,
