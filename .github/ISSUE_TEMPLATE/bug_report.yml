@@ -1,0 +1,68 @@
+name: Something's not right
+description: Report a wrong number, a failed sync, or anything else that looks off.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying Who Drove?
+
+        **Issues are public.** Leave out your comma token, password, dongle ID, drive names and real trip locations. Check screenshots and logs for them too: the drawn shape of a drive can give away your roads.
+  - type: input
+    id: car
+    attributes:
+      label: Car
+      placeholder: 2023 Ford F-150
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: comma device
+      placeholder: comma 3X
+    validations:
+      required: true
+  - type: dropdown
+    id: software
+    attributes:
+      label: Driving software
+      options:
+        - openpilot
+        - sunnypilot
+        - BluePilot
+        - Other (name it below)
+    validations:
+      required: true
+  - type: input
+    id: software-version
+    attributes:
+      label: Driving software version
+      description: The version or branch, as shown in the device's settings.
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: Who Drove? version
+      description: It's at the bottom of the dashboard.
+      placeholder: v2.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: steering-only
+    attributes:
+      label: Did you use steering-only driving?
+      description: That's when the software steers while you handle the gas and brakes.
+      options:
+        - "Yes"
+        - "No"
+        - Not sure
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
